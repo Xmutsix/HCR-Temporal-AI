@@ -1,12 +1,121 @@
 """Keyboard control: keystate mapping, event transitions, and scrcpy packing."""
+import os
 import socket
+import stat
 from unittest.mock import patch
 
 import torch
 
 from hcr_ai.control import (
     KeyState, actions_to_keystate, KeyboardController, ScrcpyKeyboardController,
+    build_controller, launch_scrcpy_server, _scrcpy_version, _find_scrcpy_server,
 )
+
+
+class FakeAdb:
+    def __init__(self):
+        self.calls = []
+        self.timeout = 5
+
+    def _base(self):
+        return ["adb"]
+
+    def push(self, local, remote):
+        self.calls.append(("push", local, remote))
+
+    def forward(self, local, remote):
+        self.calls.append(("forward", local, remote))
+
+
+def test_find_scrcpy_server_via_env(tmp_path):
+    jar = tmp_path / "scrcpy-server"
+    jar.write_text("x")
+    with patch.dict(os.environ, {"SCRCPY_SERVER_PATH": str(jar)}):
+        assert _find_scrcpy_server() == str(jar)
+
+
+def test_find_scrcpy_server_next_to_exe(tmp_path):
+    exe = tmp_path / "scrcpy"
+    exe.write_text("x")
+    exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    jar = tmp_path / "scrcpy-server"
+    jar.write_text("x")
+    env = dict(os.environ)
+    env["PATH"] = str(tmp_path) + os.pathsep + env.get("PATH", "")
+    with patch.dict(os.environ, env, clear=False):
+        with patch("shutil.which", return_value=str(exe)):
+            assert _find_scrcpy_server() == str(jar)
+
+
+def test_find_scrcpy_server_missing():
+    with patch.dict(os.environ, {}, clear=True):
+        with patch("shutil.which", return_value=None):
+            assert _find_scrcpy_server() is None
+
+
+def test_scrcpy_version_parses():
+    fake = lambda *a, **k: type("R", (), {"stdout": "scrcpy 2.4\n", "stderr": ""})()
+    with patch("subprocess.run", fake):
+        assert _scrcpy_version() == "2.4"
+
+
+def test_scrcpy_version_none_on_failure():
+    with patch("subprocess.run", side_effect=FileNotFoundError):
+        assert _scrcpy_version() is None
+
+
+def test_launch_scrcpy_server_not_found():
+    with patch("hcr_ai.control._find_scrcpy_server", return_value=None):
+        assert launch_scrcpy_server(FakeAdb()) is False
+
+
+def test_launch_scrcpy_server_runs_command(tmp_path):
+    jar = tmp_path / "scrcpy-server"
+    jar.write_text("x")
+    adb = FakeAdb()
+    popens = []
+    run_result = type("R", (), {"returncode": 0})()
+    with patch("hcr_ai.control._find_scrcpy_server", return_value=str(jar)), \
+         patch("hcr_ai.control._wait_for_socket", return_value=False), \
+         patch("subprocess.run", return_value=run_result), \
+         patch("subprocess.Popen", side_effect=lambda *a, **k: popens.append(a) or type("P", (), {"poll": lambda self: 0})()):
+        result = launch_scrcpy_server(adb, port=27183, server_jar=str(jar), version="2.4")
+    assert result is False  # socket never came up
+    assert ("push", str(jar), "/data/local/tmp/scrcpy-server.jar") in adb.calls
+    assert ("forward", "tcp:27183", "localabstract:scrcpy") in adb.calls
+    assert popens, "expected scrcpy server Popen"
+    # control-only server: video disabled, tunnel_forward on
+    shell = " ".join(popens[0][0])
+    assert "video=false" in shell and "tunnel_forward=true" in shell and "control=true" in shell
+
+
+def test_build_controller_falls_back_when_launch_fails():
+    cfg = {"control": {"backend": "scrcpy", "launch_scrcpy": True,
+                       "gas_keycode": 22, "brake_keycode": 21,
+                       "scrcpy_host": "127.0.0.1", "scrcpy_port": 27183}}
+    with patch("hcr_ai.control.launch_scrcpy_server", return_value=False):
+        ctrl = build_controller(cfg, FakeAdb(), dry_run=False)
+    from hcr_ai.control import AdbKeyboardController
+    assert isinstance(ctrl, AdbKeyboardController)
+
+
+def test_build_controller_scrcpy_when_socket_up():
+    cfg = {"control": {"backend": "scrcpy", "launch_scrcpy": True,
+                       "gas_keycode": 22, "brake_keycode": 21,
+                       "scrcpy_host": "127.0.0.1", "scrcpy_port": 27183}}
+
+    class FakeSock:
+        def sendall(self, data):
+            pass
+
+        def close(self):
+            pass
+
+    with patch("hcr_ai.control.launch_scrcpy_server", return_value=True), \
+         patch("socket.create_connection", return_value=FakeSock()):
+        ctrl = build_controller(cfg, FakeAdb(), dry_run=False)
+    assert isinstance(ctrl, ScrcpyKeyboardController)
+
 
 
 def test_keystate_roundtrip():
