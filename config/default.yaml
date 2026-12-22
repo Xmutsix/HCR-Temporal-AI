@@ -55,6 +55,14 @@ control:
   launch_scrcpy: true     # auto-push+start the scrcpy control server via adb (recommended)
   scrcpy_version: null    # null = auto-detect from `scrcpy --version`; set e.g. "2.4" if needed
   scrcpy_server: null     # path to scrcpy-server binary; null = auto-detect
+  # Keyboard injection mode passed to the scrcpy server:
+  #   sdk  : inject Android key events via the InputManager (default; works for
+  #          most games that respond to DPAD). If your game ignores SDK-injected
+  #          keys, try "uhid" (simulates a real physical keyboard device on the
+  #          phone). NOTE: uhid mode needs a different client protocol, so this
+  #          flag only switches the server; if sdk keys don't reach the game,
+  #          report it and we'll add the uhid client path.
+  keyboard_mode: sdk
   # hotkeys (pynput names). Toggle each mode on/off; F10 quits.
   hotkeys:
     record: f5            # start/stop recording demos

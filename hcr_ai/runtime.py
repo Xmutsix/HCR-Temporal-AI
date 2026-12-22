@@ -238,15 +238,20 @@ class App:
                     if self.listener is not None:
                         state = KeyState(self.listener.gas, self.listener.brake)
                         try:
-                            self.controller.apply(state)
+                            sent = self.controller.apply(state)
                         except OSError:
-                            pass
+                            sent = False
                         if state != self._last_ctrl_state:
                             self._last_ctrl_state = state
-                            print(f"[control] live: gas={int(state.gas)} "
-                                  f"brake={int(state.brake)} -> sent to phone "
-                                  f"(keycodes {self.controller.gas_kc}/"
-                                  f"{self.controller.brake_kc})")
+                            if sent:
+                                print(f"[control] live: gas={int(state.gas)} "
+                                      f"brake={int(state.brake)} -> sent to phone "
+                                      f"(keycodes {self.controller.gas_kc}/"
+                                      f"{self.controller.brake_kc})")
+                            else:
+                                print(f"[control] live: gas={int(state.gas)} "
+                                      f"brake={int(state.brake)} -> NOT delivered "
+                                      f"(control reconnecting...)")
                     time.sleep(0.02)
                 else:  # TRAIN
                     time.sleep(0.05)

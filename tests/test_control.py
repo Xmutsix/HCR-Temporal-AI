@@ -121,6 +121,9 @@ def test_build_controller_scrcpy_when_socket_up():
         def recv(self, n):
             return b""  # handshake read hits EOF -> tolerated
 
+        def settimeout(self, *a):
+            pass
+
         def close(self):
             pass
 
@@ -144,13 +147,22 @@ def test_resilient_rebuilds_on_dead_socket():
             if not self.alive:
                 raise OSError("dead")
             self.calls.append(("down", kc))
+            return True
 
         def _up(self, kc):
             self.calls.append(("up", kc))
+            return True
 
     created = []
-    ctrl = ResilientKeyboardController(lambda: (created.append(FakeCtrl()) or created[-1]),
-                                      22, 21)
+
+    def connect_fn():
+        created.append(FakeCtrl())
+        return created[-1]
+
+    def adb_fallback_fn():
+        raise RuntimeError("adb fallback must not be used here")
+
+    ctrl = ResilientKeyboardController(connect_fn, connect_fn, adb_fallback_fn, 22, 21)
     assert len(created) == 1
     ctrl._down(22)
     assert created[0].calls == [("down", 22)]
@@ -318,6 +330,9 @@ def test_scrcpy_sends_big_endian_key_messages():
 
         def recv(self, n):
             return b""  # tolerate handshake read on the fake socket
+
+        def settimeout(self, *a):
+            pass
 
         def close(self):
             pass
