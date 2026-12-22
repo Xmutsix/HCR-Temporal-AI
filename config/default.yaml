@@ -1,0 +1,39 @@
+runtime:
+  device: auto
+  image_width: 640
+  image_height: 360
+  capture_fps_target: 30
+  dry_run: true
+  adb_serial: null
+
+vision:
+  peripheral_size: [160, 90]
+  medium_size: [320, 180]
+  foveal_size: [192, 192]
+  feature_dim: 256
+  gaze_radius: 0.18
+  gaze_min_scale: 1.0
+  gaze_max_scale: 2.0
+
+temporal:
+  sequence_length: 16
+  hidden_dim: 256
+  layers: 4
+  heads: 8
+  dropout: 0.1
+
+policy:
+  action_dim: 2
+  horizon: 12
+  diffusion_steps: 4
+
+android:
+  gas_xy: [950, 850]
+  brake_xy: [150, 850]
+  press_duration_ms: 100
+  adb_timeout_sec: 5
+
+learning:
+  replay_capacity: 20000
+  online_updates_enabled: false
+  checkpoint_dir: checkpoints

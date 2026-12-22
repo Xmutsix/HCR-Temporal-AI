@@ -1,0 +1,8 @@
+# The user's global Python already has these packages installed.
+# This file is for reference only; do not reinstall PyTorch unless necessary.
+# Tested package family from the supplied pip list:
+# torch 2.11.0+cu128, torchvision 0.26.0+cu128,
+# opencv-python 4.13.0.92, numpy 2.2.6, PyYAML 6.0.3, Pillow 12.1.1
+#
+# If a dependency is genuinely missing, install only that package:
+# python -m pip install <package>

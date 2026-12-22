@@ -1,0 +1,57 @@
+@echo off
+setlocal
+cd /d "%~dp0"
+title HCR-Temporal AI
+
+echo ==========================================
+echo       HCR-Temporal AI - Launcher
+echo ==========================================
+echo.
+
+where python >nul 2>nul
+if errorlevel 1 (
+    echo [ERROR] Python was not found in PATH.
+    echo Install Python or add your existing Python 3.10 to PATH.
+    pause
+    exit /b 1
+)
+
+echo [1/3] Checking Python and required libraries...
+python -c "import sys, torch, cv2, numpy, yaml; print('Python:', sys.version.split()[0]); print('PyTorch:', torch.__version__); print('OpenCV:', cv2.__version__); print('NumPy:', numpy.__version__); print('CUDA available:', torch.cuda.is_available()); print('GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'not detected')"
+if errorlevel 1 (
+    echo.
+    echo [ERROR] A required Python library could not be imported.
+    echo See CHECK_ENV.bat and README.md.
+    pause
+    exit /b 1
+)
+
+echo.
+echo [2/3] Checking ADB...
+where adb >nul 2>nul
+if errorlevel 1 (
+    echo [ERROR] ADB was not found in PATH.
+    echo Install Android Platform Tools and add the platform-tools folder to PATH.
+    pause
+    exit /b 1
+)
+adb get-state >nul 2>nul
+if errorlevel 1 (
+    echo [ERROR] No authorized Android device found.
+    echo Connect your phone, enable USB debugging, accept the RSA prompt,
+    echo then run: adb devices
+    pause
+    exit /b 1
+)
+
+echo.
+echo [3/3] Starting HCR-Temporal AI...
+echo Default config is dry_run=true: it will NOT press game controls.
+echo Press Ctrl+C to stop.
+echo.
+python main.py --config config\default.yaml --seconds 3600
+
+echo.
+echo HCR-Temporal AI stopped. Exit code: %errorlevel%
+pause
+endlocal
