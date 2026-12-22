@@ -12,6 +12,7 @@ phone (no input is sent). See README.md.
 """
 import argparse
 import threading
+import time
 
 import torch
 import yaml
@@ -40,6 +41,9 @@ def main():
     parser.add_argument("--backend", choices=["scrcpy", "adb", "null"], default=None,
                         help="override control.backend from config")
     parser.add_argument("--seconds", type=float, default=None)
+    parser.add_argument("--test-control", action="store_true",
+                        help="send GAS/BRAKE to the phone for a few seconds to verify "
+                             "key injection works, then exit (no recording/training)")
     args = parser.parse_args()
 
     cfg = load_config(args.config)
@@ -52,10 +56,34 @@ def main():
         print("GPU:", torch.cuda.get_device_name(0))
 
     dry = args.dry_run or (cfg["runtime"].get("dry_run", True) and not args.no_dry_run)
+
+    if args.test_control:
+        from hcr_ai.android import ADBBridge
+        from hcr_ai.control import build_controller, KeyState
+        adb = ADBBridge(cfg["runtime"].get("adb_serial"),
+                        cfg["android"]["adb_timeout_sec"])
+        ctrl = build_controller(cfg, adb, dry_run=False)
+        print(f"[test-control] controller: {type(ctrl).__name__}")
+        print("[test-control] holding GAS 1s, BRAKE 1s, BOTH 1s, then releasing...")
+        for label, state in [("GAS", KeyState(gas=True)),
+                             ("BRAKE", KeyState(brake=True)),
+                             ("BOTH", KeyState(gas=True, brake=True)),
+                             ("release", KeyState())]:
+            print(f"[test-control] -> {label}")
+            ctrl.apply(state)
+            time.sleep(1.0)
+        ctrl.close()
+        print("[test-control] done. If the car reacted on the phone, injection works;\n"
+              "             if not, the game may need different keycodes "
+              "(control.gas_keycode/brake_keycode).")
+        return
+
     app = App(cfg, device, dry=dry, no_record=args.no_record)
 
     print("Hotkeys: F5 record | F6 train | F9 play | F8 reset | F10 stop "
           f"(dry_run={dry})")
+    print("In IDLE (just running) your PC keys are forwarded LIVE to the phone.\n"
+          "Press F5 to also record demos. Use --test-control to verify injection.")
     app.run(seconds=args.seconds, once=args.once, initial_mode=args.mode)
 
 

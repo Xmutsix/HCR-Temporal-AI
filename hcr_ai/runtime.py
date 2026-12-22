@@ -114,6 +114,7 @@ class App:
         self.train_thread = None
         self.stop_event = threading.Event()
         self.listener = None
+        self._last_ctrl_state = KeyState()
 
     # -- mode machine -------------------------------------------------------
     def _mode_for(self, name):
@@ -228,7 +229,20 @@ class App:
                           f"brake={int(state.brake)} gaze=({gaze[0]:.2f},{gaze[1]:.2f}) "
                           f"scale={scale:.2f}")
                     n += 1
-                else:
+                elif self.mode == Mode.IDLE:
+                    # Live control: your PC keys are forwarded to the phone even
+                    # before you start recording. Good for just playing / testing.
+                    if self.listener is not None:
+                        state = KeyState(self.listener.gas, self.listener.brake)
+                        self.controller.apply(state)
+                        if state != self._last_ctrl_state:
+                            self._last_ctrl_state = state
+                            print(f"[control] live: gas={int(state.gas)} "
+                                  f"brake={int(state.brake)} -> sent to phone "
+                                  f"(keycodes {self.controller.gas_kc}/"
+                                  f"{self.controller.brake_kc})")
+                    time.sleep(0.02)
+                else:  # TRAIN
                     time.sleep(0.05)
                 if once or (end and time.time() >= end):
                     break

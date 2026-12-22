@@ -32,12 +32,19 @@ def resolve_key(name):
     raise ValueError(f"unknown key name: {name!r}")
 
 
+def resolve_keys(spec):
+    """A pedal may be bound to one key (str) or several (list). Returns a list."""
+    if isinstance(spec, (list, tuple)):
+        return [resolve_key(s) for s in spec]
+    return [resolve_key(spec)]
+
+
 class PcKeyListener:
     """Background keyboard listener for pedal state and named hotkeys."""
 
     def __init__(self, gas_key, brake_key, hotkeys, on_hotkey):
-        self._gas = resolve_key(gas_key)
-        self._brake = resolve_key(brake_key)
+        self._gas = set(resolve_keys(gas_key))
+        self._brake = set(resolve_keys(brake_key))
         self._hotkeys = {name: resolve_key(key) for name, key in hotkeys.items()}
         self._rev = {key: name for name, key in self._hotkeys.items()}
         self._on_hotkey = on_hotkey
@@ -62,13 +69,13 @@ class PcKeyListener:
         if name is not None:
             self._on_hotkey(name)
             return
-        if key == self._gas:
+        if key in self._gas:
             self.gas = True
-        elif key == self._brake:
+        elif key in self._brake:
             self.brake = True
 
     def _on_release(self, key):
-        if key == self._gas:
+        if key in self._gas:
             self.gas = False
-        elif key == self._brake:
+        elif key in self._brake:
             self.brake = False

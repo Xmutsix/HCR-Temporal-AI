@@ -11,6 +11,7 @@ from hcr_ai.control import (
     KeyState, actions_to_keystate, KeyboardController, ScrcpyKeyboardController,
     build_controller, launch_scrcpy_server, _scrcpy_version, _find_scrcpy_server,
 )
+from hcr_ai.listener import PcKeyListener, resolve_keys
 
 
 class FakeAdb:
@@ -174,6 +175,58 @@ def test_launch_uses_detected_version(tmp_path):
         launch_scrcpy_server(adb, port=27183, server_jar=str(jar), version=None)
     shell = " ".join(popens[-1][0])
     assert "5.2" in shell  # detected version passed to the server
+
+
+def test_resolve_keys_list_and_scalar():
+    class K:
+        def __init__(self, name):
+            self.name = name
+
+        def __eq__(self, o):
+            return isinstance(o, K) and o.name == self.name
+
+        def __hash__(self):
+            return hash(self.name)
+
+    with patch("hcr_ai.listener.resolve_key", side_effect=lambda n: K(n)):
+        assert len(resolve_keys("right")) == 1
+        assert len(resolve_keys(["right", "d"])) == 2
+
+
+def test_listener_accepts_either_bound_key():
+    class K:
+        def __init__(self, name):
+            self.name = name
+
+        def __eq__(self, o):
+            return isinstance(o, K) and o.name == self.name
+
+        def __hash__(self):
+            return hash(self.name)
+
+    def on_hotkey(name):
+        pass
+
+    with patch("hcr_ai.listener.resolve_key", side_effect=lambda n: K(n)):
+        lis = PcKeyListener(["right", "d"], ["left", "a"], {}, on_hotkey)
+    # primary gas key
+    lis._on_press(K("right"))
+    assert lis.gas is True
+    lis._on_release(K("right"))
+    assert lis.gas is False
+    # alternate gas key (D)
+    lis._on_press(K("d"))
+    assert lis.gas is True
+    lis._on_release(K("d"))
+    assert lis.gas is False
+    # alternate brake key (A)
+    lis._on_press(K("a"))
+    assert lis.brake is True
+    lis._on_release(K("a"))
+    assert lis.brake is False
+    # a key bound to neither pedal does nothing
+    lis._on_press(K("x"))
+    assert lis.gas is False and lis.brake is False
 
 
 

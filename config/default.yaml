@@ -40,10 +40,14 @@ control:
   #   null   : no input (dry-run)
   backend: scrcpy
   listen: true            # start the PC keyboard listener (hotkeys + capture play)
-  gas_key: right          # pynput key name captured from YOUR keyboard
-  brake_key: left
-  gas_keycode: 22         # Android KEYCODE_DPAD_RIGHT
-  brake_keycode: 21       # Android KEYCODE_DPAD_LEFT
+  # PC keys that map to each pedal. A list means "any of these". HCR2 uses both
+  # the arrow keys and WASD-style letters, so we accept both. NOTE: whichever PC
+  # key you press, the SAME Android keycode below is sent to the phone.
+  gas_key: [right, d]     # Right Arrow or D  -> gas
+  brake_key: [left, a]    # Left Arrow or A   -> brake
+  gas_keycode: 22         # Android KEYCODE_DPAD_RIGHT (Right Arrow). If your game
+                          # ignores this, try 32 (KEYCODE_D) instead.
+  brake_keycode: 21       # Android KEYCODE_DPAD_LEFT (Left Arrow). Try 29 (KEYCODE_A).
   threshold: 0.5          # policy output above this => pedal held
   # scrcpy transport
   scrcpy_host: 127.0.0.1
