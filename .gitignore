@@ -23,3 +23,8 @@ Thumbs.db
 # *.pt
 # *.pth
 # *.onnx
+
+# Выходы рантайма (веса, датасеты, логи) — не коммитим в git
+checkpoints/
+datasets/
+logs/

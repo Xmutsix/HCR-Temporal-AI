@@ -1,21 +1,64 @@
 # HCR-Temporal AI — v0.1 scaffold
 
-Research prototype for a visual Android game agent.
+Research prototype for a visual Android game agent that learns to play
+**Hill Climb Racing 2** by observing a human play, on a real phone over ADB.
 
-## Included
-- ADB screenshot capture and basic touch bridge.
-- Three-scale foveated encoder and learned gaze proposal.
-- Short-window temporal Transformer.
-- Latent reasoning block and world-model prediction head.
-- Small conditional diffusion-style action-sequence sampler.
-- Bounded replay buffer.
+## How control works
+HCR2's two pedals (gas / brake) also respond to a keyboard, and the keyboard is
+preferred over touch because **both pedals can be held at once** (gas+brake for
+stops and air tricks). The policy already outputs two independent signals, so
+each maps to one key held down or released:
+
+| Action | Default key (PC) | Android keycode |
+|--------|-----------------|-----------------|
+| Gas    | ArrowRight / D  | `KEYCODE_DPAD_RIGHT` (22) |
+| Brake  | ArrowLeft / A   | `KEYCODE_DPAD_LEFT` (21) |
+
+Real key *hold* needs key-down/key-up events, so input goes over the **scrcpy
+control socket** (low latency, proper holds). ADB `input keyevent` is kept only
+as a debug fallback (it can only tap, not hold). All keys are configurable in
+`config/default.yaml` under `control:`.
+
+## Modes and hotkeys
+All control comes from the **PC keyboard** — your key presses are sent to the
+phone and (in RECORD mode) recorded as training labels. Each mode is a toggle:
+press the key again to stop. Keys are configurable in `config/default.yaml`.
+
+| Key | Mode        | What it does |
+|-----|-------------|--------------|
+| F5  | RECORD      | Your play is sent to the phone **and** saved as `(frame, keystate)` demos under `datasets/demos/`. Press again to stop and save. |
+| F6  | TRAIN       | Behavioral-cloning training on the demos, on GPU. Press again to stop — weights are saved. |
+| F9  | PLAY        | The agent drives the phone autonomously (and keeps recording, so its runs become more training data). |
+| F8  | reset       | Forget the previous run / clear the current recording. |
+| F10 | stop        | Quit the process. |
+
+You can record several times, train, play, then record and train again — training
+resumes from the last saved checkpoint, so the agent improves gradually.
+
+## Learning by observation (no rewards)
+We learn by **behavioral cloning**: train the policy to reproduce the human's key
+presses from a short history of frames. No reward signal, no game-state
+recognition — any understanding of the car's physics is expected to emerge from
+enough varied demos.
+
+```
+# 1) Open HCR2 on the phone, then run the launcher (starts listening for hotkeys):
+run.bat
+#    F5  -> record a run, F5 again -> stop & save
+#    (repeat as many times as you like)
+
+# 2) Train on the recorded demos (also available standalone):
+#    F6 in the running app, or:
+python train_bc.py --config config/default.yaml --epochs 10
+
+# 3) Let the agent drive: F9 in the running app. Stop with F9 / F10.
+```
 
 ## Important limitations
-This is an architectural scaffold, not a trained Hill Climb Racing 2 player.
-The gaze controller and policy are randomly initialized until trained.
-The ADB swipe controller is a slow MVP bridge, not low-latency continuous touch.
-For real-time control, replace it with a persistent scrcpy control channel or
-an Android companion/controller. Keep dry_run enabled until the policy is trained.
+This is an architectural scaffold, not a trained HCR2 player. The gaze
+controller, policy, and reasoner are randomly initialized until trained.
+Keep `dry_run: true` (or pass `--dry-run`) until you have trained weights and a
+real device connected.
 
 ## Setup
 Use Python 3.10 or 3.11. Install Android platform-tools and enable USB debugging.
@@ -31,25 +74,22 @@ Check CUDA:
 Check Android:
 `adb devices`
 
-Run one frame:
-`python main.py --config config/default.yaml --once`
-
-Run a dry-run loop:
+Run a dry-run loop (no device needed if a fake adb is on PATH):
 `python main.py --config config/default.yaml --dry-run --seconds 10`
 
 ## Defaults
-Input 640x360; peripheral 160x90; medium 320x180; foveal crop 192x192;
-feature dimension 256; Transformer 4 layers / 8 heads / 16 states;
-action horizon 12; 4 denoising steps.
+Input 640x360 (letterboxed to keep the phone's aspect ratio); peripheral 160x90;
+medium 320x180; foveal crop 192x192; feature dimension 256; Transformer 4 layers
+/ 8 heads / 16 states; action horizon 12; 4 denoising steps.
 
-These are initial research settings, not performance guarantees. Lower dimensions
-if VRAM is limited. The current policy is untrained and its actions are not useful
-until trained. Online updates are intentionally disabled by default.
+These are initial research settings, not performance guarantees. Lower
+dimensions if VRAM is limited. Online updates are intentionally disabled by
+default.
 
 ## Next milestones
-1. Replace repeated ADB screenshots with persistent low-latency video.
-2. Replace swipe control with reliable press/release touch control.
-3. Collect demonstrations and train vision/gaze/action heads.
-4. Validate rewards and episode boundaries.
-5. Train a baseline policy, then add gated online adaptation.
-6. Profile end-to-end latency and memory before scaling.
+1. Persistent low-latency video capture (scrcpy H.264) instead of per-frame ADB.
+2. Collect many varied demos and train vision/gaze/action heads via BC.
+3. Give the world-model head an action-conditioned objective so it can predict
+   consequences (currently untrained).
+4. Validate episode boundaries and add gated online adaptation.
+5. Profile end-to-end latency and memory before scaling.
