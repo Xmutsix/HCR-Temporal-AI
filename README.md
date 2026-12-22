@@ -35,6 +35,30 @@ press the key again to stop. Keys are configurable in `config/default.yaml`.
 You can record several times, train, play, then record and train again — training
 resumes from the last saved checkpoint, so the agent improves gradually.
 
+## Keyboard injection (scrcpy)
+Control is sent from the PC keyboard, so the game on the phone receives your key
+presses. This needs a **scrcpy control socket** — the normal scrcpy *app* does NOT
+open the TCP port we use, so start the scrcpy *server* in `tunnel_forward` mode:
+
+```
+# one-time, from a PC terminal with platform-tools + scrcpy installed:
+adb push <scrcpy>/scrcpy-server /data/local/tmp/scrcpy-server.jar
+adb forward tcp:27183 localabstract:scrcpy
+adb shell CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / \
+  com.genymobile.scrcpy.Server 2.4 tunnel_forward=true audio=false \
+  control=true cleanup=false max_size=1920 raw_stream=true
+# leave this running, then launch run.bat
+```
+
+Or set `control.launch_scrcpy: true` in `config/default.yaml` and the launcher
+will try to do it for you (set `scrcpy_version` / `scrcpy_server` if your install
+differs). The socket is at `127.0.0.1:27183` by default.
+
+If the socket is not reachable, the launcher **does not crash**: it falls back to
+`adb shell input keyevent`. That works for wiring/testing but a tap cannot *hold*
+a pedal, so sustained gas/brake won't register as a hold — use scrcpy for real
+play. You can also force a backend: `python main.py --backend adb`.
+
 ## Learning by observation (no rewards)
 We learn by **behavioral cloning**: train the policy to reproduce the human's key
 presses from a short history of frames. No reward signal, no game-state

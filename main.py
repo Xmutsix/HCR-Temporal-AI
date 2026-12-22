@@ -37,10 +37,14 @@ def main():
                         help="override config dry_run (control the phone)")
     parser.add_argument("--no-record", action="store_true",
                         help="do not write demo files this session")
+    parser.add_argument("--backend", choices=["scrcpy", "adb", "null"], default=None,
+                        help="override control.backend from config")
     parser.add_argument("--seconds", type=float, default=None)
     args = parser.parse_args()
 
     cfg = load_config(args.config)
+    if args.backend:
+        cfg["control"]["backend"] = args.backend
     device = resolve_device(cfg["runtime"]["device"])
     print("Device:", device)
     if device.type == "cuda":
