@@ -64,6 +64,25 @@ If the socket is not reachable, the launcher **does not crash**: it falls back t
 a pedal, so sustained gas/brake won't register as a hold — use scrcpy for real
 play. You can also force a backend: `python main.py --backend adb`.
 
+### Verifying control / troubleshooting
+- **Live control works even before recording.** Just run `run.bat` (IDLE mode):
+  your PC key presses are forwarded to the phone immediately. Press **F5** to also
+  record them as demos. Gas = Right Arrow **or** D, Brake = Left Arrow **or** A.
+  The log prints `[control] live: gas=1 brake=0 -> sent to phone` on every change.
+- **Quick injection test** (no recording, no training):
+  ```
+  python main.py --test-control
+  ```
+  It holds GAS ~1s, BRAKE ~1s, both ~1s, then releases. If the car on the phone
+  reacts, key injection works.
+- **The car doesn't react?** The phone receives Android keycode
+  `control.gas_keycode` (default 22 = DPAD_RIGHT) / `control.brake_keycode`
+  (default 21 = DPAD_LEFT). If your game ignores those, try 32 (KEYCODE_D) / 29
+  (KEYCODE_A) in `config/default.yaml`. Whichever PC key you press, the SAME
+  Android keycode is sent.
+- Make sure the game is open and on-screen, the phone is unlocked, and **no scrcpy
+  window is running** (HCR starts its own control server).
+
 ## Learning by observation (no rewards)
 We learn by **behavioral cloning**: train the policy to reproduce the human's key
 presses from a short history of frames. No reward signal, no game-state
