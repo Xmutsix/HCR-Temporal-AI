@@ -29,8 +29,15 @@ class ADBBridge:
             raise RuntimeError("Could not decode Android screenshot")
         return frame
 
-    def swipe_hold(self, x, y, duration_ms=100):
-        # MVP approximation only; not a persistent press/release transport.
-        subprocess.run(self._base() + ["shell", "input", "swipe", str(int(x)),
-                       str(int(y)), str(int(x)), str(int(y)), str(int(duration_ms))],
+    def keyevent(self, keycode):
+        """Send one key press+release (a tap). Use scrcpy for real key holds."""
+        subprocess.run(self._base() + ["shell", "input", "keyevent", str(int(keycode))],
                        check=True, capture_output=True, timeout=self.timeout)
+
+    def forward(self, local, remote):
+        subprocess.run(self._base() + ["forward", local, remote], check=True,
+                       capture_output=True, timeout=self.timeout)
+
+    def push(self, local, remote):
+        subprocess.run(self._base() + ["push", local, remote], check=True,
+                       capture_output=True, timeout=self.timeout)
