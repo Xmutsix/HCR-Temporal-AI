@@ -1,62 +1,59 @@
-import argparse, time
-import yaml
-import cv2
-import numpy as np
+"""Entry point: launch the HCR agent and listen for hotkeys.
+
+Workflow (all control from the PC keyboard):
+  F5  toggle RECORD  - your key presses are sent to the phone and recorded as demos
+  F6  toggle TRAIN   - behavioral-cloning training on the demos (GPU); off = save
+  F9  toggle PLAY    - the agent drives the phone autonomously
+  F8  reset          - forget the previous run / clear the current recording
+  F10 stop           - quit the process
+
+Run `run.bat` (or START_HCR.bat) on your PC. Use --dry-run to test without a
+phone (no input is sent). See README.md.
+"""
+import argparse
+import threading
+
 import torch
+import yaml
+
 from hcr_ai.device import resolve_device
-from hcr_ai.android import ADBBridge
-from hcr_ai.agent import HCRTemporalAgent
+from hcr_ai.runtime import App, Mode
+
 
 def load_config(path):
     with open(path, encoding="utf-8") as f:
         return yaml.safe_load(f)
 
-def preprocess(frame, width, height, device):
-    frame = cv2.resize(frame, (width, height), interpolation=cv2.INTER_AREA)
-    frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-    arr = np.ascontiguousarray(frame.transpose(2, 0, 1))
-    return torch.from_numpy(arr).float().div_(255).unsqueeze(0).to(device)
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="config/default.yaml")
     parser.add_argument("--once", action="store_true")
-    parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--seconds", type=float, default=10)
+    parser.add_argument("--mode", choices=["record", "play"], default=None,
+                        help="start directly in this mode (headless/testing)")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="force dry-run (no input sent, no listener)")
+    parser.add_argument("--no-dry-run", action="store_true",
+                        help="override config dry_run (control the phone)")
+    parser.add_argument("--no-record", action="store_true",
+                        help="do not write demo files this session")
+    parser.add_argument("--seconds", type=float, default=None)
     args = parser.parse_args()
+
     cfg = load_config(args.config)
     device = resolve_device(cfg["runtime"]["device"])
     print("Device:", device)
     if device.type == "cuda":
+        torch.backends.cudnn.benchmark = True
         print("GPU:", torch.cuda.get_device_name(0))
-    adb = ADBBridge(cfg["runtime"].get("adb_serial"), cfg["android"]["adb_timeout_sec"])
-    adb.check()
-    agent = HCRTemporalAgent(cfg).to(device).eval()
-    end = time.time() + args.seconds
-    n = 0
-    while True:
-        frame = adb.screenshot()
-        x = preprocess(frame, cfg["runtime"]["image_width"],
-                       cfg["runtime"]["image_height"], device)
-        with torch.inference_mode():
-            result = agent.act(x)
-        gaze = result["gaze"]["center"][0].cpu().numpy()
-        scale = float(result["gaze"]["scale"][0, 0].cpu())
-        action = result["actions"][0, 0].cpu().numpy()
-        print(f"{n:04d} gaze=({gaze[0]:.2f},{gaze[1]:.2f}) scale={scale:.2f} "
-              f"throttle={action[0]:.2f} brake={action[1]:.2f}")
-        dry = args.dry_run or cfg["runtime"].get("dry_run", True)
-        if not dry:
-            # Untrained policy: experimental only. Do not use for unattended play.
-            if action[0] > action[1] and action[0] > 0.55:
-                adb.swipe_hold(*cfg["android"]["gas_xy"],
-                               cfg["android"]["press_duration_ms"])
-            elif action[1] > 0.65:
-                adb.swipe_hold(*cfg["android"]["brake_xy"],
-                               cfg["android"]["press_duration_ms"])
-        n += 1
-        if args.once or time.time() >= end:
-            break
+
+    dry = args.dry_run or (cfg["runtime"].get("dry_run", True) and not args.no_dry_run)
+    app = App(cfg, device, dry=dry, no_record=args.no_record)
+
+    print("Hotkeys: F5 record | F6 train | F9 play | F8 reset | F10 stop "
+          f"(dry_run={dry})")
+    app.run(seconds=args.seconds, once=args.once, initial_mode=args.mode)
+
 
 if __name__ == "__main__":
     main()
