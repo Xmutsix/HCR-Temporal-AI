@@ -54,8 +54,9 @@ echo   F9  start/stop AUTONOMOUS play
 echo   F8  reset the current run
 echo   F10 stop the process
 echo.
-echo NOTE: keyboard injection uses scrcpy. Start scrcpy on your PC first, or set
-echo control.launch_scrcpy: true in config/default.yaml.
+echo NOTE: keyboard injection uses scrcpy. HCR auto-starts the scrcpy CONTROL server
+echo       (config control.launch_scrcpy: true). You do NOT need to run the scrcpy app.
+echo       Watch the GAME on your PHONE, not on the PC. Close any running scrcpy window.
 echo.
 echo Press Ctrl+C to stop.
 echo.

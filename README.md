@@ -37,22 +37,27 @@ resumes from the last saved checkpoint, so the agent improves gradually.
 
 ## Keyboard injection (scrcpy)
 Control is sent from the PC keyboard, so the game on the phone receives your key
-presses. This needs a **scrcpy control socket** — the normal scrcpy *app* does NOT
-open the TCP port we use, so start the scrcpy *server* in `tunnel_forward` mode:
+presses. This needs a **scrcpy control socket**. The normal scrcpy *app* (the window)
+does NOT open the TCP port we use — but HCR **auto-starts** the scrcpy *control
+server* for you (default `control.launch_scrcpy: true`). You do **not** need to run
+the scrcpy app, and you shouldn't: two servers can't share the abstract socket.
+Watch the game on the **phone**, not on the PC.
+
+Manual alternative (only if auto-launch fails), from a PC terminal with
+platform-tools + scrcpy installed:
 
 ```
-# one-time, from a PC terminal with platform-tools + scrcpy installed:
 adb push <scrcpy>/scrcpy-server /data/local/tmp/scrcpy-server.jar
 adb forward tcp:27183 localabstract:scrcpy
 adb shell CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / \
-  com.genymobile.scrcpy.Server 2.4 tunnel_forward=true audio=false \
-  control=true cleanup=false max_size=1920 raw_stream=true
+  com.genymobile.scrcpy.Server 2.4 tunnel_forward=true video=false audio=false \
+  control=true cleanup=false max_size=0
 # leave this running, then launch run.bat
 ```
 
-Or set `control.launch_scrcpy: true` in `config/default.yaml` and the launcher
-will try to do it for you (set `scrcpy_version` / `scrcpy_server` if your install
-differs). The socket is at `127.0.0.1:27183` by default.
+The launcher auto-detects your scrcpy version via `scrcpy --version` and finds the
+`scrcpy-server` binary (next to `scrcpy` on PATH, or via `control.scrcpy_server`).
+The socket is at `127.0.0.1:27183` by default.
 
 If the socket is not reachable, the launcher **does not crash**: it falls back to
 `adb shell input keyevent`. That works for wiring/testing but a tap cannot *hold*

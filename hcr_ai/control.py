@@ -19,6 +19,7 @@ fallback.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import socket
 import struct
@@ -141,8 +142,26 @@ class ScrcpyKeyboardController(KeyboardController):
             pass
 
 
+def _scrcpy_version():
+    """Detect the installed scrcpy version via `scrcpy --version`."""
+    try:
+        out = subprocess.run(["scrcpy", "--version"], capture_output=True,
+                             text=True, timeout=10)
+        m = re.search(r"(\d+\.\d+(?:\.\d+)?)", out.stdout + out.stderr)
+        if m:
+            return m.group(1)
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def _find_scrcpy_server():
-    """Locate scrcpy's server binary in common install locations."""
+    """Locate scrcpy's server binary (jar). Checks env override, the dir next to
+    the scrcpy executable, common Program Files / system paths, and top-level
+    unzipped scrcpy folders (e.g. scrcpy-win64-v2.4)."""
+    env = os.environ.get("SCRCPY_SERVER_PATH")
+    if env and os.path.exists(env):
+        return env
     candidates = [
         r"C:\Program Files\scrcpy\scrcpy-server",
         r"C:\Program Files (x86)\scrcpy\scrcpy-server",
@@ -151,46 +170,90 @@ def _find_scrcpy_server():
         "/opt/scrcpy/scrcpy-server",
         "/usr/local/share/scrcpy/scrcpy-server",
     ]
-    exe = shutil.which("scrcpy")
-    if exe:
-        candidates.append(os.path.join(os.path.dirname(exe), "scrcpy-server"))
+    for exe_name in ("scrcpy", "scrcpy-server"):
+        exe = shutil.which(exe_name)
+        if exe:
+            candidates.append(os.path.join(os.path.dirname(exe), "scrcpy-server"))
+    for base in (os.environ.get("ProgramFiles"),
+                 os.environ.get("ProgramFiles(x86)"),
+                 os.environ.get("LOCALAPPDATA"),
+                 os.path.expanduser("~")):
+        if not base or not os.path.isdir(base):
+            continue
+        try:
+            for entry in os.listdir(base):
+                if entry.lower().startswith("scrcpy"):
+                    candidates.append(os.path.join(base, entry, "scrcpy-server"))
+        except OSError:
+            pass
     for path in candidates:
         if path and os.path.exists(path):
             return path
     return None
 
 
-def launch_scrcpy_server(adb, port=27183, server_jar=None, version="2.4", max_size=0):
-    """Push and start the scrcpy server, forward a local TCP port, so the control
-    socket is reachable at 127.0.0.1:<port>. Best-effort; warns on failure.
+def _wait_for_socket(host, port, timeout):
+    """Poll until the TCP socket accepts a connection (or timeout)."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with socket.create_connection((host, port), timeout=1.0):
+                return True
+        except OSError:
+            time.sleep(0.3)
+    return False
 
-    The exact server command is scrcpy-version specific -- set `scrcpy_version` in
-    config if your version differs. Returns True if it attempted to start.
+
+def launch_scrcpy_server(adb, port=27183, server_jar=None, version=None, max_size=0, poll=12.0):
+    """Push and start the scrcpy control server, forward a local TCP port, so the
+    control socket is reachable at 127.0.0.1:<port>. Best-effort; warns clearly
+    on failure and returns True only if the socket actually came up.
+
+    The game is still shown on the PHONE -- this server is control-only (no video),
+    so you do NOT need to run the scrcpy app separately (and shouldn't: two servers
+    can't share the abstract socket).
     """
     if server_jar is None:
         server_jar = _find_scrcpy_server()
     if not server_jar or not os.path.exists(server_jar):
-        print("[scrcpy] WARNING: scrcpy server binary not found; cannot auto-launch.\n"
-              "         Start scrcpy's control server manually (see README) or set\n"
-              "         control.scrcpy_server to its path.")
+        print("[scrcpy] WARNING: scrcpy server binary (scrcpy-server) not found.\n"
+              "         Install scrcpy (https://github.com/Genymobile/scrcpy) so that\n"
+              "         'scrcpy' is on PATH, or set control.scrcpy_server to its path.\n"
+              "         Falling back to ADB taps (no key holds).")
         return False
+    if version is None:
+        version = _scrcpy_version() or "2.4"
     try:
         adb.push(server_jar, "/data/local/tmp/scrcpy-server.jar")
+        # Recreate the forward; drop any stale one first (port may be in use).
+        try:
+            subprocess.run(adb._base() + ["forward", "--remove", f"tcp:{port}"],
+                           capture_output=True, timeout=adb.timeout)
+        except Exception:  # noqa: BLE001
+            pass
         adb.forward(f"tcp:{port}", "localabstract:scrcpy")
         cmd = ["shell", "CLASSPATH=/data/local/tmp/scrcpy-server.jar", "app_process", "/",
                "com.genymobile.scrcpy.Server", str(version),
-               "tunnel_forward=true", "audio=false", "control=true",
-               "cleanup=false", f"max_size={max_size}", "raw_stream=true"]
+               "tunnel_forward=true", "video=false", "audio=false", "control=true",
+               "cleanup=false", f"max_size={max_size}"]
         subprocess.Popen(adb._base() + cmd, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL)
-        print(f"[scrcpy] launched server (version {version}) -> tcp:{port}")
-        return True
+        print(f"[scrcpy] launching control server (scrcpy {version}) -> tcp:{port}\n"
+              f"         [{server_jar}]")
     except Exception as exc:  # noqa: BLE001
-        print(f"[scrcpy] WARNING: failed to launch server: {exc}")
+        print(f"[scrcpy] WARNING: failed to launch server: {exc}\n"
+              f"         Falling back to ADB taps (no key holds).")
         return False
+    if _wait_for_socket("127.0.0.1", port, poll):
+        print(f"[scrcpy] control socket is UP at 127.0.0.1:{port}")
+        return True
+    print(f"[scrcpy] WARNING: socket 127.0.0.1:{port} did not open within {poll:.0f}s.\n"
+          f"         The server likely failed to start on the device. Check 'adb devices'\n"
+          f"         and 'adb logcat -s Scrcpy'. Falling back to ADB taps (no key holds).")
+    return False
 
 
-def _connect_scrcpy(host, port, gas_kc, brake_kc, retries=15, delay=0.5):
+def _connect_scrcpy(host, port, gas_kc, brake_kc, retries=10, delay=0.3):
     last = None
     for _ in range(retries):
         try:
@@ -203,7 +266,8 @@ def _connect_scrcpy(host, port, gas_kc, brake_kc, retries=15, delay=0.5):
 
 def build_controller(cfg, adb, dry_run=False):
     """Create the right controller. Never crashes on a missing scrcpy socket: it
-    falls back to ADB key taps (which can't hold a pedal) and tells you why."""
+    launches the scrcpy control server (if configured), retries the connection,
+    and falls back to ADB key taps (which can't hold a pedal) with a clear warning."""
     c = cfg["control"]
     if dry_run or c.get("backend", "null") == "null":
         return NullController()
@@ -214,8 +278,8 @@ def build_controller(cfg, adb, dry_run=False):
         print(f"[control] WARNING: {reason}")
         print("[control] Falling back to ADB keyevent taps. Taps cannot HOLD a pedal,\n"
               "         so sustained gas/brake won't register as a hold. For proper\n"
-              "         control, start scrcpy's control server (set control.launch_scrcpy:\n"
-              "         true, or run it manually -- see README).")
+              "         control, let HCR auto-launch the scrcpy server (control.launch_scrcpy:\n"
+              "         true, default) or run it manually -- see README.")
         return AdbKeyboardController(adb, gas_kc, brake_kc)
 
     if backend == "adb":
@@ -224,8 +288,10 @@ def build_controller(cfg, adb, dry_run=False):
         host = c.get("scrcpy_host", "127.0.0.1")
         port = int(c.get("scrcpy_port", 27183))
         if c.get("launch_scrcpy"):
-            launch_scrcpy_server(adb, port, c.get("scrcpy_server"),
-                                 c.get("scrcpy_version", "2.4"))
+            ok = launch_scrcpy_server(adb, port, c.get("scrcpy_server"),
+                                      c.get("scrcpy_version"))
+            if not ok:
+                return adb_fallback("could not start the scrcpy control server.")
         try:
             return _connect_scrcpy(host, port, gas_kc, brake_kc)
         except OSError as exc:
