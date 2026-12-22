@@ -11,7 +11,7 @@ echo.
 where python >nul 2>nul
 if errorlevel 1 (
     echo [ERROR] Python was not found in PATH.
-    echo Install Python or add your existing Python 3.10 to PATH.
+    echo Install Python 3.10+ or add it to PATH.
     pause
     exit /b 1
 )
@@ -27,7 +27,7 @@ if errorlevel 1 (
 )
 
 echo.
-echo [2/3] Checking ADB...
+echo [2/3] Checking ADB and the phone...
 where adb >nul 2>nul
 if errorlevel 1 (
     echo [ERROR] ADB was not found in PATH.
@@ -46,10 +46,21 @@ if errorlevel 1 (
 
 echo.
 echo [3/3] Starting HCR-Temporal AI...
-echo Default config is dry_run=true: it will NOT press game controls.
+echo.
+echo Control is from your PC keyboard. Default hotkeys:
+echo   F5  start/stop RECORDING  (your keys are sent to the phone + saved as demos)
+echo   F6  start/stop TRAINING   (behavioral cloning on the demos, on GPU)
+echo   F9  start/stop AUTONOMOUS play
+echo   F8  reset the current run
+echo   F10 stop the process
+echo.
+echo NOTE: keyboard injection uses scrcpy. Start scrcpy on your PC first, or set
+echo control.launch_scrcpy: true in config/default.yaml.
+echo.
 echo Press Ctrl+C to stop.
 echo.
-python main.py --config config\default.yaml --seconds 3600
+
+python main.py --config config\default.yaml --no-dry-run
 
 echo.
 echo HCR-Temporal AI stopped. Exit code: %errorlevel%

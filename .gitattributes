@@ -1,0 +1,7 @@
+# Windows launchers must keep CRLF so cmd.exe runs them correctly.
+*.bat text eol=crlf
+
+# Everything else is UTF-8 source; keep LF.
+*.py text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf

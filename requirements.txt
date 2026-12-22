@@ -1,8 +1,13 @@
-# The user's global Python already has these packages installed.
-# This file is for reference only; do not reinstall PyTorch unless necessary.
-# Tested package family from the supplied pip list:
-# torch 2.11.0+cu128, torchvision 0.26.0+cu128,
-# opencv-python 4.13.0.92, numpy 2.2.6, PyYAML 6.0.3, Pillow 12.1.1
-#
-# If a dependency is genuinely missing, install only that package:
-# python -m pip install <package>
+# Зависимости проекта HCR-Temporal-AI.
+# Версии — «минимум», сверены с тем, что стоит на ПК автора (см. info.md / README).
+# На ПК с CUDA ставьте torch/torchvision с нужным индексом (напр. +cu128),
+# чтобы не переписывать уже установленный PyTorch зря.
+torch>=2.11
+torchvision>=0.26
+opencv-python>=4.13
+numpy>=2.2
+PyYAML>=6.0
+Pillow>=12.0
+# PC keyboard listener for capturing human play and hotkeys (train/play on the
+# user's machine; not required for headless runs or tests).
+pynput>=1.7
