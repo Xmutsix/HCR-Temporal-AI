@@ -1,5 +1,6 @@
 """Keyboard control: keystate mapping, event transitions, and scrcpy packing."""
 import os
+import shutil
 import socket
 import stat
 from unittest.mock import patch
@@ -115,6 +116,65 @@ def test_build_controller_scrcpy_when_socket_up():
          patch("socket.create_connection", return_value=FakeSock()):
         ctrl = build_controller(cfg, FakeAdb(), dry_run=False)
     assert isinstance(ctrl, ScrcpyKeyboardController)
+
+
+def test_find_scrcpy_server_in_project_folder(tmp_path, monkeypatch):
+    # User dropped scrcpy-win64-v5.2 inside the project / working directory.
+    scrcpy_dir = tmp_path / "scrcpy-win64-v5.2"
+    scrcpy_dir.mkdir()
+    jar = scrcpy_dir / "scrcpy-server"
+    jar.write_text("x")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.delenv("SCRCPY_SERVER_PATH", raising=False)
+    assert _find_scrcpy_server() == str(jar)
+
+
+def test_scrcpy_version_from_exe_next_to_jar(tmp_path):
+    jar = tmp_path / "scrcpy-server"
+    jar.write_text("x")
+    (tmp_path / "scrcpy.exe").write_text("x")
+
+    def fake_run(cmd, *a, **k):
+        if cmd[0] == "scrcpy":       # not on PATH -> fail
+            raise FileNotFoundError()
+        return type("R", (), {"stdout": "scrcpy 5.2\n", "stderr": ""})()
+
+    with patch("subprocess.run", side_effect=fake_run), \
+         patch("shutil.which", return_value=None):
+        assert _scrcpy_version(str(jar)) == "5.2"
+
+
+def test_scrcpy_version_from_folder_name(tmp_path):
+    jar = tmp_path / "scrcpy-win64-v5.2" / "scrcpy-server"
+    jar.parent.mkdir()
+    jar.write_text("x")
+
+    with patch("subprocess.run", side_effect=FileNotFoundError), \
+         patch("shutil.which", return_value=None):
+        assert _scrcpy_version(str(jar)) == "5.2"
+
+
+def test_launch_uses_detected_version(tmp_path):
+    jar = tmp_path / "scrcpy-server"
+    jar.write_text("x")
+    (tmp_path / "scrcpy.exe").write_text("x")
+    adb = FakeAdb()
+    popens = []
+
+    def fake_run(cmd, *a, **k):
+        if cmd[0] == "scrcpy":
+            raise FileNotFoundError()
+        return type("R", (), {"stdout": "scrcpy 5.2\n", "stderr": ""})()
+
+    with patch("hcr_ai.control._find_scrcpy_server", return_value=str(jar)), \
+         patch("hcr_ai.control._wait_for_socket", return_value=False), \
+         patch("subprocess.run", side_effect=fake_run), \
+         patch("subprocess.Popen", side_effect=lambda *a, **k: popens.append(a) or type("P", (), {"poll": lambda self: 0})()):
+        launch_scrcpy_server(adb, port=27183, server_jar=str(jar), version=None)
+    shell = " ".join(popens[-1][0])
+    assert "5.2" in shell  # detected version passed to the server
+
 
 
 

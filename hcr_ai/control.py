@@ -142,23 +142,46 @@ class ScrcpyKeyboardController(KeyboardController):
             pass
 
 
-def _scrcpy_version():
-    """Detect the installed scrcpy version via `scrcpy --version`."""
+def _scrcpy_version(server_jar=None):
+    """Detect the installed scrcpy version. Tries, in order:
+    1. `scrcpy --version` on PATH,
+    2. the scrcpy executable sitting next to the server jar (even if not on PATH),
+    3. a version number embedded in the folder name (e.g. scrcpy-win64-v5.2)."""
+    def _from_text(text):
+        m = re.search(r"(\d+\.\d+(?:\.\d+)?)", text)
+        return m.group(1) if m else None
+
     try:
         out = subprocess.run(["scrcpy", "--version"], capture_output=True,
                              text=True, timeout=10)
-        m = re.search(r"(\d+\.\d+(?:\.\d+)?)", out.stdout + out.stderr)
-        if m:
-            return m.group(1)
+        v = _from_text(out.stdout + out.stderr)
+        if v:
+            return v
     except Exception:  # noqa: BLE001
         pass
+    if server_jar:
+        for name in ("scrcpy.exe", "scrcpy"):
+            exe = os.path.join(os.path.dirname(server_jar), name)
+            if os.path.exists(exe):
+                try:
+                    out = subprocess.run([exe, "--version"], capture_output=True,
+                                         text=True, timeout=10)
+                    v = _from_text(out.stdout + out.stderr)
+                    if v:
+                        return v
+                except Exception:  # noqa: BLE001
+                    pass
+        v = _from_text(os.path.dirname(server_jar))
+        if v:
+            return v
     return None
 
 
 def _find_scrcpy_server():
     """Locate scrcpy's server binary (jar). Checks env override, the dir next to
-    the scrcpy executable, common Program Files / system paths, and top-level
-    unzipped scrcpy folders (e.g. scrcpy-win64-v2.4)."""
+    the scrcpy executable, common Program Files / system paths, the project /
+    working directory and Desktop / Documents, and top-level unzipped scrcpy
+    folders (e.g. scrcpy-win64-v5.2)."""
     env = os.environ.get("SCRCPY_SERVER_PATH")
     if env and os.path.exists(env):
         return env
@@ -174,10 +197,17 @@ def _find_scrcpy_server():
         exe = shutil.which(exe_name)
         if exe:
             candidates.append(os.path.join(os.path.dirname(exe), "scrcpy-server"))
-    for base in (os.environ.get("ProgramFiles"),
-                 os.environ.get("ProgramFiles(x86)"),
-                 os.environ.get("LOCALAPPDATA"),
-                 os.path.expanduser("~")):
+    # Roots whose top-level `scrcpy*` folders we scan (covers e.g. a user who
+    # dropped scrcpy-win64-vX.Y inside the project folder or on the Desktop).
+    roots = [os.environ.get("ProgramFiles"),
+             os.environ.get("ProgramFiles(x86)"),
+             os.environ.get("LOCALAPPDATA"),
+             os.path.expanduser("~"),
+             os.path.expanduser("~/Desktop"),
+             os.path.expanduser("~/Documents"),
+             os.getcwd(),
+             os.path.dirname(os.getcwd())]
+    for base in roots:
         if not base or not os.path.isdir(base):
             continue
         try:
@@ -222,7 +252,14 @@ def launch_scrcpy_server(adb, port=27183, server_jar=None, version=None, max_siz
               "         Falling back to ADB taps (no key holds).")
         return False
     if version is None:
-        version = _scrcpy_version() or "2.4"
+        detected = _scrcpy_version(server_jar)
+        if detected:
+            version = detected
+        else:
+            version = "2.4"
+            print("[scrcpy] NOTE: could not auto-detect scrcpy version; using '2.4'.\n"
+                  "         If key injection misbehaves, set control.scrcpy_version to your\n"
+                  "         scrcpy version explicitly (e.g. \"5.2\").")
     try:
         adb.push(server_jar, "/data/local/tmp/scrcpy-server.jar")
         # Recreate the forward; drop any stale one first (port may be in use).
