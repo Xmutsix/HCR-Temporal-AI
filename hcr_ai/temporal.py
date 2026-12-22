@@ -9,7 +9,8 @@ class TemporalTransformer(nn.Module):
             d_model=dim, nhead=heads, dim_feedforward=dim * 4,
             dropout=dropout, batch_first=True, norm_first=True, activation="gelu")
         self.encoder = nn.TransformerEncoder(layer, num_layers=layers,
-                                             norm=nn.LayerNorm(dim))
+                                             norm=nn.LayerNorm(dim),
+                                             enable_nested_tensor=False)
         self.time_embed = nn.Parameter(torch.randn(1, max_len, dim) * 0.01)
 
     def forward(self, sequence):
