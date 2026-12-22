@@ -48,7 +48,9 @@ control:
   # scrcpy transport
   scrcpy_host: 127.0.0.1
   scrcpy_port: 27183
-  launch_scrcpy: false    # if true, also push+start the scrcpy server via adb
+  launch_scrcpy: false    # if true, auto-push+start the scrcpy server via adb
+  scrcpy_version: "2.4"   # server command version (match your scrcpy install)
+  scrcpy_server: null     # path to scrcpy-server binary; null = auto-detect
   # hotkeys (pynput names). Toggle each mode on/off; F10 quits.
   hotkeys:
     record: f5            # start/stop recording demos

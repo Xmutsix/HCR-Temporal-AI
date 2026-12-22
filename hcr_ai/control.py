@@ -18,9 +18,12 @@ fallback.
 """
 from __future__ import annotations
 
+import os
+import shutil
 import socket
 import struct
 import subprocess
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
@@ -138,35 +141,93 @@ class ScrcpyKeyboardController(KeyboardController):
             pass
 
 
-def launch_scrcpy_server(adb, port=27183, max_size=0, server_jar=None):
-    """Best-effort: push and start the scrcpy server, forward a local TCP port.
+def _find_scrcpy_server():
+    """Locate scrcpy's server binary in common install locations."""
+    candidates = [
+        r"C:\Program Files\scrcpy\scrcpy-server",
+        r"C:\Program Files (x86)\scrcpy\scrcpy-server",
+        os.path.expanduser(r"~\scrcpy\scrcpy-server"),
+        "/usr/lib/scrcpy/scrcpy-server",
+        "/opt/scrcpy/scrcpy-server",
+        "/usr/local/share/scrcpy/scrcpy-server",
+    ]
+    exe = shutil.which("scrcpy")
+    if exe:
+        candidates.append(os.path.join(os.path.dirname(exe), "scrcpy-server"))
+    for path in candidates:
+        if path and os.path.exists(path):
+            return path
+    return None
 
-    scrcpy is version-specific; verify the exact command on your device/version.
-    Returns nothing; the control socket will be at 127.0.0.1:<port>.
+
+def launch_scrcpy_server(adb, port=27183, server_jar=None, version="2.4", max_size=0):
+    """Push and start the scrcpy server, forward a local TCP port, so the control
+    socket is reachable at 127.0.0.1:<port>. Best-effort; warns on failure.
+
+    The exact server command is scrcpy-version specific -- set `scrcpy_version` in
+    config if your version differs. Returns True if it attempted to start.
     """
-    if server_jar:
+    if server_jar is None:
+        server_jar = _find_scrcpy_server()
+    if not server_jar or not os.path.exists(server_jar):
+        print("[scrcpy] WARNING: scrcpy server binary not found; cannot auto-launch.\n"
+              "         Start scrcpy's control server manually (see README) or set\n"
+              "         control.scrcpy_server to its path.")
+        return False
+    try:
         adb.push(server_jar, "/data/local/tmp/scrcpy-server.jar")
-    adb.forward(f"tcp:{port}", "localabstract:scrcpy")
-    cmd = ["shell", "CLASSPATH=/data/local/tmp/scrcpy-server.jar",
-           "app_process", "/", "com.genymobile.scrcpy.Server",
-           "2.4", "audio=false", "control=true", "cleanup=true",
-           f"max_size={max_size}", "raw_stream=true"]
-    subprocess.Popen(adb._base() + cmd, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL)
+        adb.forward(f"tcp:{port}", "localabstract:scrcpy")
+        cmd = ["shell", "CLASSPATH=/data/local/tmp/scrcpy-server.jar", "app_process", "/",
+               "com.genymobile.scrcpy.Server", str(version),
+               "tunnel_forward=true", "audio=false", "control=true",
+               "cleanup=false", f"max_size={max_size}", "raw_stream=true"]
+        subprocess.Popen(adb._base() + cmd, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+        print(f"[scrcpy] launched server (version {version}) -> tcp:{port}")
+        return True
+    except Exception as exc:  # noqa: BLE001
+        print(f"[scrcpy] WARNING: failed to launch server: {exc}")
+        return False
+
+
+def _connect_scrcpy(host, port, gas_kc, brake_kc, retries=15, delay=0.5):
+    last = None
+    for _ in range(retries):
+        try:
+            return ScrcpyKeyboardController(host, port, gas_kc, brake_kc, timeout=2.0)
+        except OSError as exc:
+            last = exc
+            time.sleep(delay)
+    raise last
 
 
 def build_controller(cfg, adb, dry_run=False):
-    """Create the right controller from config. NullController in dry-run."""
+    """Create the right controller. Never crashes on a missing scrcpy socket: it
+    falls back to ADB key taps (which can't hold a pedal) and tells you why."""
     c = cfg["control"]
     if dry_run or c.get("backend", "null") == "null":
         return NullController()
     gas_kc, brake_kc = c["gas_keycode"], c["brake_keycode"]
-    if c.get("backend") == "adb":
+    backend = c.get("backend", "scrcpy")
+
+    def adb_fallback(reason):
+        print(f"[control] WARNING: {reason}")
+        print("[control] Falling back to ADB keyevent taps. Taps cannot HOLD a pedal,\n"
+              "         so sustained gas/brake won't register as a hold. For proper\n"
+              "         control, start scrcpy's control server (set control.launch_scrcpy:\n"
+              "         true, or run it manually -- see README).")
         return AdbKeyboardController(adb, gas_kc, brake_kc)
-    if c.get("backend") == "scrcpy":
+
+    if backend == "adb":
+        return AdbKeyboardController(adb, gas_kc, brake_kc)
+    if backend == "scrcpy":
         host = c.get("scrcpy_host", "127.0.0.1")
         port = int(c.get("scrcpy_port", 27183))
         if c.get("launch_scrcpy"):
-            launch_scrcpy_server(adb, port)
-        return ScrcpyKeyboardController(host, port, gas_kc, brake_kc)
-    raise ValueError(f"unknown control backend: {c.get('backend')}")
+            launch_scrcpy_server(adb, port, c.get("scrcpy_server"),
+                                 c.get("scrcpy_version", "2.4"))
+        try:
+            return _connect_scrcpy(host, port, gas_kc, brake_kc)
+        except OSError as exc:
+            return adb_fallback(f"scrcpy control socket {host}:{port} not reachable ({exc}).")
+    raise ValueError(f"unknown control backend: {backend}")
