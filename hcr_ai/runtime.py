@@ -200,7 +200,10 @@ class App:
             result = self.agent.act(x)
         if self.mode == Mode.RECORD:
             state = KeyState(self.listener.gas, self.listener.brake) if self.listener else KeyState()
-            self.controller.apply(state)
+            try:
+                self.controller.apply(state)
+            except OSError as exc:
+                print(f"[warn] control send failed: {exc}")
         else:  # PLAY
             state = actions_to_keystate(result["actions"], self.threshold)
             self.controller.apply(state)
@@ -234,7 +237,10 @@ class App:
                     # before you start recording. Good for just playing / testing.
                     if self.listener is not None:
                         state = KeyState(self.listener.gas, self.listener.brake)
-                        self.controller.apply(state)
+                        try:
+                            self.controller.apply(state)
+                        except OSError:
+                            pass
                         if state != self._last_ctrl_state:
                             self._last_ctrl_state = state
                             print(f"[control] live: gas={int(state.gas)} "

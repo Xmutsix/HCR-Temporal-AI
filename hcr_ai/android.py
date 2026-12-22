@@ -41,3 +41,11 @@ class ADBBridge:
     def push(self, local, remote):
         subprocess.run(self._base() + ["push", local, remote], check=True,
                        capture_output=True, timeout=self.timeout)
+
+    def shell(self, *args, check=False):
+        """Run `adb shell <args>`; returns combined stdout. Best-effort by default."""
+        result = subprocess.run(self._base() + ["shell", *args], capture_output=True,
+                                text=True, timeout=self.timeout)
+        if check and result.returncode:
+            raise RuntimeError(f"adb shell {' '.join(args)!r} failed: {result.stderr.strip()}")
+        return result.stdout

@@ -9,7 +9,8 @@ import torch
 
 from hcr_ai.control import (
     KeyState, actions_to_keystate, KeyboardController, ScrcpyKeyboardController,
-    build_controller, launch_scrcpy_server, _scrcpy_version, _find_scrcpy_server,
+    AdbKeyboardController, ResilientKeyboardController, build_controller,
+    launch_scrcpy_server, _scrcpy_version, _find_scrcpy_server,
 )
 from hcr_ai.listener import PcKeyListener, resolve_keys
 
@@ -27,6 +28,10 @@ class FakeAdb:
 
     def forward(self, local, remote):
         self.calls.append(("forward", local, remote))
+
+    def shell(self, *args, check=False):
+        self.calls.append(("shell",) + args)
+        return ""
 
 
 def test_find_scrcpy_server_via_env(tmp_path):
@@ -97,8 +102,8 @@ def test_build_controller_falls_back_when_launch_fails():
                        "scrcpy_host": "127.0.0.1", "scrcpy_port": 27183}}
     with patch("hcr_ai.control.launch_scrcpy_server", return_value=False):
         ctrl = build_controller(cfg, FakeAdb(), dry_run=False)
-    from hcr_ai.control import AdbKeyboardController
-    assert isinstance(ctrl, AdbKeyboardController)
+    assert isinstance(ctrl, ResilientKeyboardController)
+    assert isinstance(ctrl._ctrl, AdbKeyboardController)
 
 
 def test_build_controller_scrcpy_when_socket_up():
@@ -107,8 +112,14 @@ def test_build_controller_scrcpy_when_socket_up():
                        "scrcpy_host": "127.0.0.1", "scrcpy_port": 27183}}
 
     class FakeSock:
+        def __init__(self):
+            self.sent = []
+
         def sendall(self, data):
-            pass
+            self.sent.append(bytes(data))
+
+        def recv(self, n):
+            return b""  # handshake read hits EOF -> tolerated
 
         def close(self):
             pass
@@ -116,7 +127,39 @@ def test_build_controller_scrcpy_when_socket_up():
     with patch("hcr_ai.control.launch_scrcpy_server", return_value=True), \
          patch("socket.create_connection", return_value=FakeSock()):
         ctrl = build_controller(cfg, FakeAdb(), dry_run=False)
-    assert isinstance(ctrl, ScrcpyKeyboardController)
+    assert isinstance(ctrl, ResilientKeyboardController)
+    assert isinstance(ctrl._ctrl, ScrcpyKeyboardController)
+    ctrl.apply(KeyState(gas=True))
+    assert ctrl._ctrl.sock.sent, "expected a keycode message to be sent"
+
+
+def test_resilient_rebuilds_on_dead_socket():
+    class FakeCtrl(KeyboardController):
+        def __init__(self):
+            super().__init__(22, 21)
+            self.alive = True
+            self.calls = []
+
+        def _down(self, kc):
+            if not self.alive:
+                raise OSError("dead")
+            self.calls.append(("down", kc))
+
+        def _up(self, kc):
+            self.calls.append(("up", kc))
+
+    created = []
+    ctrl = ResilientKeyboardController(lambda: (created.append(FakeCtrl()) or created[-1]),
+                                      22, 21)
+    assert len(created) == 1
+    ctrl._down(22)
+    assert created[0].calls == [("down", 22)]
+    created[0].alive = False          # simulate socket death
+    ctrl._down(21)                    # triggers reconnect on next ensure
+    ctrl._down(22)
+    assert len(created) == 2
+    assert created[0].calls == [("down", 22)]
+    assert created[1].calls == [("down", 21), ("down", 22)]
 
 
 def test_find_scrcpy_server_in_project_folder(tmp_path, monkeypatch):
@@ -272,6 +315,9 @@ def test_scrcpy_sends_big_endian_key_messages():
     class FakeSock:
         def sendall(self, data):
             sent.append(bytes(data))
+
+        def recv(self, n):
+            return b""  # tolerate handshake read on the fake socket
 
         def close(self):
             pass
