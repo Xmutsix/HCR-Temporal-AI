@@ -27,3 +27,22 @@ def test_reject_invalid_packet_size(size):
 def test_reject_wrong_header_length():
     with pytest.raises(ValueError):
         parse_packet_header(b"short")
+
+
+def test_keyboard_state_history_aligns_frames_to_last_prior_event():
+    import threading
+    from collections import deque
+    from hcr_ai.listener import PcKeyListener
+
+    listener = object.__new__(PcKeyListener)
+    listener._state_lock = threading.Lock()
+    listener._state_history = deque([
+        (100, False, False),
+        (200, True, False),
+        (300, True, True),
+        (400, False, True),
+    ], maxlen=16)
+    assert listener.state_at(199) == (False, False)
+    assert listener.state_at(250) == (True, False)
+    assert listener.state_at(350) == (True, True)
+    assert listener.state_at(450) == (False, True)
