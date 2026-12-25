@@ -30,6 +30,7 @@ from .control import build_controller, KeyState, actions_to_keystate
 from .dataset import DemoRecorder
 from . import listener as listener_mod
 from .training import BehavioralCloningTrainer
+from .checkpoint import load_checkpoint
 from .video import ScrcpyVideoStream
 
 
@@ -102,14 +103,20 @@ class App:
             self.adb.check()
         self.agent = HCRTemporalAgent(cfg)
         ckpt = cfg["learning"].get("checkpoint")
-        if ckpt and Path(ckpt).exists():
-            payload = torch.load(ckpt, map_location=device, weights_only=False)
-            # New checkpoints also contain optimizer/resume metadata; runtime only
-            # needs the model weights. Raw legacy state_dict files remain supported.
-            weights = payload["model_state"] if (
-                isinstance(payload, dict) and "model_state" in payload) else payload
-            self.agent.load_state_dict(weights)
-            print(f"[init] loaded weights <- {ckpt}")
+        if ckpt and (Path(ckpt).exists() or Path(str(ckpt) + ".bak").exists()):
+            payload, loaded_path, load_error = load_checkpoint(ckpt, map_location=device)
+            if payload is not None:
+                # New checkpoints also contain optimizer/resume metadata; runtime only
+                # needs model weights. Raw legacy state_dict files remain supported.
+                weights = payload["model_state"] if (
+                    isinstance(payload, dict) and "model_state" in payload) else payload
+                self.agent.load_state_dict(weights)
+                print(f"[init] loaded weights <- {loaded_path}")
+            else:
+                print("[checkpoint] WARNING: no valid checkpoint or backup was found.")
+                print("[checkpoint] Starting with fresh model weights; training demos are untouched.")
+                if load_error:
+                    print(f"[checkpoint] Last load error: {load_error}")
         # BatchNorm/Dropout must be in inference mode during live play.
         # Trainer explicitly switches to train() and restores eval() on exit.
         self.agent.to(device).eval()
