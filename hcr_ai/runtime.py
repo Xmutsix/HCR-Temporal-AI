@@ -227,44 +227,43 @@ class App:
 
     # -- capture loop -------------------------------------------------------
     def step(self):
-        packets = []
+        # RECORD is a capture/labeling task, not an inference task. Drain every
+        # decoded frame and align it with the keyboard state at its receive time.
+        if self.video_stream is not None and self.mode == Mode.RECORD:
+            packets = self.video_stream.read_all(timeout=2.0)
+            last_keys = (False, False)
+            with self.recorder_lock:
+                recorder = self.recorder
+                if recorder is not None:
+                    for item in packets:
+                        resized = preprocess(
+                            item.image_bgr, self.w, self.h, self.resize_mode,
+                            torch.device("cpu"))
+                        image = tensor_to_rgb_uint8(resized)
+                        if self.listener and hasattr(self.listener, "state_at"):
+                            last_keys = self.listener.state_at(item.received_ns)
+                        elif self.listener:
+                            last_keys = self.listener.state()
+                        recorder.add(image, last_keys)
+            return None, KeyState.from_tuple(last_keys)
+
         if self.video_stream is not None:
-            if self.mode == Mode.RECORD:
-                packets = self.video_stream.read_all(timeout=2.0)
-                packet = packets[-1]
-            else:
-                packet = self.video_stream.read_latest(timeout=2.0)
-                packets = [packet]
+            packet = self.video_stream.read_latest(timeout=2.0)
             frame = packet.image_bgr
         else:
             frame = self.adb.screenshot()
         x = preprocess(frame, self.w, self.h, self.resize_mode, self.device)
         with torch.inference_mode():
             result = self.agent.act(x)
-        # NOTE: control is NOT applied here. Applying it inside step() bound key
-        # down/up to the adb screenshot rate (~100-500 ms), which made human
-        # presses lag and "stick" during RECORD. The _control_pump thread applies
-        # the current key state at ~50 Hz, decoupled from capture.
         if self.mode == Mode.PLAY:
             state = actions_to_keystate(result["actions"], self.threshold)
             self._latest_policy_state = state
-        else:  # RECORD (and any future human-driven capture mode)
+        else:
             state = KeyState(self.listener.gas, self.listener.brake) if self.listener else KeyState()
         if self.recorder is not None:
             with self.recorder_lock:
                 if self.recorder is not None:
-                    if self.video_stream is not None and self.mode == Mode.RECORD:
-                        for item in packets:
-                            rgb = cv2.cvtColor(item.image_bgr, cv2.COLOR_BGR2RGB)
-                            resized = preprocess(item.image_bgr, self.w, self.h,
-                                                 self.resize_mode, torch.device("cpu"))
-                            image = tensor_to_rgb_uint8(resized)
-                            keys = (self.listener.state_at(item.received_ns)
-                                    if self.listener and hasattr(self.listener, "state_at")
-                                    else state.tuple())
-                            self.recorder.add(image, keys)
-                    else:
-                        self.recorder.add(tensor_to_rgb_uint8(x), state.tuple())
+                    self.recorder.add(tensor_to_rgb_uint8(x), state.tuple())
         return result, state
 
     def _control_pump(self):
@@ -316,11 +315,17 @@ class App:
                         print(f"[warn] frame error: {exc}")
                         time.sleep(0.2)
                         continue
-                    gaze = res["gaze"]["center"][0].cpu().numpy()
-                    scale = float(res["gaze"]["scale"][0, 0].cpu())
-                    print(f"{n:04d} [{self.mode.value}] gas={int(state.gas)} "
-                          f"brake={int(state.brake)} gaze=({gaze[0]:.2f},{gaze[1]:.2f}) "
-                          f"scale={scale:.2f}")
+                    if res is None:
+                        if self.video_stream is not None and n % 30 == 0:
+                            print(f"[record] decoded={self.video_stream.frames_decoded} "
+                                  f"dropped={self.video_stream.frames_dropped} "
+                                  f"queued={self.video_stream.frames.qsize()}")
+                    else:
+                        gaze = res["gaze"]["center"][0].cpu().numpy()
+                        scale = float(res["gaze"]["scale"][0, 0].cpu())
+                        print(f"{n:04d} [play] gas={int(state.gas)} "
+                              f"brake={int(state.brake)} gaze=({gaze[0]:.2f},{gaze[1]:.2f}) "
+                              f"scale={scale:.2f}")
                     n += 1
                 elif self.mode == Mode.IDLE:
                     # Live key forwarding is handled by _control_pump, so this
