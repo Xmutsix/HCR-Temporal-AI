@@ -1,151 +1,88 @@
-# HCR-Temporal AI — v0.1 scaffold
+# HCR-Temporal AI — visual game-agent research project
 
-Research prototype for a visual Android game agent that learns to play
-**Hill Climb Racing 2** by observing a human play, on a real phone over ADB.
+HCR-Temporal AI is an experimental agent that learns to play **Hill Climb Racing 2**
+on a real Android phone by observing human demonstrations. The project is designed
+as a research platform, not a finished or guaranteed winning bot.
+
+## Current v2 model branch
+
+The `temporal-transformer-v2` branch replaces the initial diffusion policy with a
+deterministic multi-step action policy and upgrades the visual-temporal network:
+
+- multi-scale foveated visual encoder;
+- 512-dimensional visual features;
+- 6-layer, 8-head temporal Transformer;
+- 32-frame short-term visual memory;
+- direct prediction of the next 12 gas/brake labels;
+- balanced binary action loss;
+- future action labels are aligned to frames *after* the input window;
+- separate checkpoint: `checkpoints/agent_temporal_v2.pt`.
+
+The model is approximately 20 million parameters. Exact parameter count and
+runtime performance must be confirmed by running the included tests and profiling
+on the target RTX 3060. Old `agent_bc.pt` checkpoints are intentionally not
+loaded by v2 because their architecture and action objective are incompatible.
 
 ## How control works
-HCR2's two pedals (gas / brake) also respond to a keyboard, and the keyboard is
-preferred over touch because **both pedals can be held at once** (gas+brake for
-stops and air tricks). The policy already outputs two independent signals, so
-each maps to one key held down or released:
 
-| Action | Default key (PC) | Android keycode |
-|--------|-----------------|-----------------|
-| Gas    | ArrowRight / D  | `KEYCODE_DPAD_RIGHT` (22) |
-| Brake  | ArrowLeft / A   | `KEYCODE_DPAD_LEFT` (21) |
+| Action | PC key | Android keycode |
+|---|---|---|
+| Gas | Right Arrow / D | DPAD_RIGHT (22) |
+| Brake | Left Arrow / A | DPAD_LEFT (21) |
 
-Real key *hold* needs key-down/key-up events, so input goes over the **scrcpy
-control socket** (low latency, proper holds). ADB `input keyevent` is kept only
-as a debug fallback (it can only tap, not hold). All keys are configurable in
-`config/default.yaml` under `control:`.
+Real key holds are sent through the scrcpy control socket. The app starts the
+control server automatically. Do not open a second scrcpy window while the app
+owns the control server.
 
-## Modes and hotkeys
-All control comes from the **PC keyboard** — your key presses are sent to the
-phone and (in RECORD mode) recorded as training labels. Each mode is a toggle:
-press the key again to stop. Keys are configurable in `config/default.yaml`.
+## Modes
 
-| Key | Mode        | What it does |
-|-----|-------------|--------------|
-| F5  | RECORD      | Your play is sent to the phone **and** saved as `(frame, keystate)` demos under `datasets/demos/`. Press again to stop and save. |
-| F6  | TRAIN       | Behavioral-cloning training on the demos, on GPU. Press again to stop — weights are saved. |
-| F9  | PLAY        | The agent drives the phone autonomously (and keeps recording, so its runs become more training data). |
-| F8  | reset       | Forget the previous run / clear the current recording. |
-| F10 | stop        | Quit the process. |
+| Key | Mode | Function |
+|---|---|---|
+| F5 | RECORD | Forward human input and save synchronized frame/action demos |
+| F6 | TRAIN | Train the model on recorded demonstrations |
+| F9 | PLAY | Run autonomous control |
+| F8 | RESET | Clear short-term memory/current recording |
+| F10 | STOP | Stop the application |
 
-You can record several times, train, play, then record and train again — training
-resumes from the last saved checkpoint, so the agent improves gradually.
+## Important data requirement
 
-## Keyboard injection (scrcpy)
-Control is sent from the PC keyboard, so the game on the phone receives your key
-presses. This needs a **scrcpy control socket**. The normal scrcpy *app* (the window)
-does NOT open the TCP port we use — but HCR **auto-starts** the scrcpy *control
-server* for you (default `control.launch_scrcpy: true`). You do **not** need to run
-the scrcpy app, and you shouldn't: two servers can't share the abstract socket.
-Watch the game on the **phone**, not on the PC.
+A temporal model needs consecutive observations at a useful and stable frame rate.
+The current ADB screenshot path (`adb exec-out screencap -p`) is slow and can
+produce only a few observations per second. The separate control pump keeps manual
+keys responsive, but it does **not** solve slow visual capture or autonomous
+reaction latency. A persistent scrcpy video stream is the next high-priority
+engineering task before judging gameplay quality.
 
-Manual alternative (only if auto-launch fails), from a PC terminal with
-platform-tools + scrcpy installed:
-
-```
-adb push <scrcpy>/scrcpy-server /data/local/tmp/scrcpy-server.jar
-adb forward tcp:27183 localabstract:scrcpy
-adb shell CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / \
-  com.genymobile.scrcpy.Server 2.4 tunnel_forward=true video=false audio=false \
-  control=true cleanup=false max_size=0
-# leave this running, then launch run.bat
-```
-
-The launcher auto-detects your scrcpy version via `scrcpy --version` and finds the
-`scrcpy-server` binary (next to `scrcpy` on PATH, or via `control.scrcpy_server`).
-The socket is at `127.0.0.1:27183` by default.
-
-If the socket is not reachable, the launcher **does not crash**: it falls back to
-`adb shell input keyevent`. That works for wiring/testing but a tap cannot *hold*
-a pedal, so sustained gas/brake won't register as a hold — use scrcpy for real
-play. You can also force a backend: `python main.py --backend adb`.
-
-### Verifying control / troubleshooting
-- **Live control works even before recording.** Just run `run.bat` (IDLE mode):
-  your PC key presses are forwarded to the phone immediately. Press **F5** to also
-  record them as demos. Gas = Right Arrow **or** D, Brake = Left Arrow **or** A.
-  The log prints `[control] live: gas=1 brake=0 -> sent to phone` on every change.
-- **Quick injection test** (no recording, no training):
-  ```
-  python main.py --test-control
-  ```
-  It holds GAS ~1s, BRAKE ~1s, both ~1s, then releases. If the car on the phone
-  reacts, key injection works.
-- **The car doesn't react?** The phone receives Android keycode
-  `control.gas_keycode` (default 22 = DPAD_RIGHT) / `control.brake_keycode`
-  (default 21 = DPAD_LEFT). If your game ignores those, try 32 (KEYCODE_D) / 29
-  (KEYCODE_A) in `config/default.yaml`. Whichever PC key you press, the SAME
-  Android keycode is sent.
-- Make sure the game is open and on-screen, the phone is unlocked, and **no scrcpy
-  window is running** (HCR starts its own control server).
-
-## Learning by observation (no rewards)
-We learn by **behavioral cloning**: train the policy to reproduce the human's key
-presses from a short history of frames. No reward signal, no game-state
-recognition — any understanding of the car's physics is expected to emerge from
-enough varied demos.
-
-```
-# 1) Open HCR2 on the phone, then run the launcher (starts listening for hotkeys):
-run.bat
-#    F5  -> record a run, F5 again -> stop & save
-#    (repeat as many times as you like)
-
-# 2) Train on the recorded demos (also available standalone):
-#    F6 in the running app, or:
-python train_bc.py --config config/default.yaml --epochs 10
-
-# 3) Let the agent drive: F9 in the running app. Stop with F9 / F10.
-```
-
-## Important limitations
-This is an architectural scaffold, not a trained HCR2 player. The gaze
-controller, policy, and reasoner are randomly initialized until trained.
-Keep `dry_run: true` (or pass `--dry-run`) until you have trained weights and a
-real device connected.
+For meaningful training, record varied complete runs: acceleration, braking,
+airborne rotation, landing recovery, steep slopes, low-speed situations and
+failures. A few dozen or a few hundred frames are only smoke-test data. Use
+episode-level validation and compare against a fixed human baseline.
 
 ## Setup (Windows, global Python)
-Use Python 3.10 or 3.11. The launcher uses the `python` executable found first in
-PATH. A virtual environment is optional; if you already have working global
-PyTorch/CUDA/OpenCV packages, do not reinstall them just to run this project.
 
-1. Install Android Platform Tools and enable USB debugging.
-2. Run `CHECK_ENV.bat` to verify Python, imports, CUDA, ADB and the phone.
-3. Run `START_HCR.bat` to start the application.
+Use Python 3.10 or 3.11. If the global environment already has working PyTorch,
+CUDA and OpenCV, do not reinstall them. Run `CHECK_ENV.bat`, then `run.bat`.
+Install only a missing dependency. Do not blindly reinstall the CUDA stack from
+`requirements.txt`.
 
-Only install a missing dependency. The required packages are listed in
-`requirements.txt`; install PyTorch separately from the official selector:
-https://pytorch.org/get-started/locally/
-Choose a CUDA wheel compatible with your NVIDIA driver. Do not blindly run
-`pip install -r requirements.txt` over an already working CUDA installation.
+## Training
 
-Check CUDA:
-`python -c "import torch; print(torch.cuda.is_available()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"`
-`nvidia-smi`
+1. Open HCR2 on the phone and launch `run.bat`.
+2. Press F5, play a complete varied run, then press F5 again to save.
+3. Repeat for multiple runs.
+4. Press F6 to train. Press F6 again to stop and save.
+5. Press F9 to test autonomous play.
 
-Check Android:
-`adb devices`
+Do not evaluate model quality from training loss alone. Check whether it changes
+gas/brake at appropriate moments, then measure distance, survival time, flips,
+recovery rate and completion rate over repeated comparable runs.
 
-Run a dry-run loop (no device needed if a fake adb is on PATH):
-`python main.py --config config/default.yaml --dry-run --seconds 10`
+## Current limitations
 
-## Defaults
-Input 640x360 (letterboxed to keep the phone's aspect ratio); peripheral 160x90;
-medium 320x180; foveal crop 192x192; feature dimension 256; Transformer 4 layers
-/ 8 heads / 16 states; action horizon 12; 4 denoising steps.
-
-These are initial research settings, not performance guarantees. Lower
-dimensions if VRAM is limited. Online updates are intentionally disabled by
-default.
-
-## Next milestones
-1. Persistent low-latency video capture (scrcpy H.264) instead of per-frame ADB.
-2. Collect many varied demos and train vision/gaze/action heads via BC.
-3. Give the world-model head an action-conditioned objective so it can predict
-   consequences (currently untrained).
-4. Validate episode boundaries and add gated online adaptation.
-5. Profile end-to-end latency and memory before scaling.
+- The v2 architecture and future-action training objective are implemented on a
+  development branch; they have not yet been executed on the user's Windows/phone.
+- ADB screenshot capture remains the major visual-latency bottleneck.
+- The model has no reinforcement-learning phase yet. Behavioral cloning is the
+  initial learning stage.
+- Good gameplay cannot be claimed until adequate data, real-time capture,
+  held-out evaluation and repeatable phone tests are completed.
