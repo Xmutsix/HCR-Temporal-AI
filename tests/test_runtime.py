@@ -67,3 +67,55 @@ def test_app_toggle_flips_each_mode_to_idle():
     assert app.mode == Mode.RECORD
     app.toggle("record")
     assert app.mode == Mode.IDLE
+
+
+def test_control_pump_applies_keys_without_capture():
+    # Regression: during RECORD, key presses must reach the controller from the
+    # fast control pump, NOT only once per (slow) screenshot frame. This drives
+    # the real _control_pump loop with a fake listener + controller and no
+    # phone/GPU, proving a press is applied promptly and a release is delivered.
+    import threading
+    import time
+    import yaml
+    from pathlib import Path
+    from hcr_ai.control import KeyState
+
+    cfg = yaml.safe_load(open(Path(__file__).parents[1] / "config" / "default.yaml"))
+    app = App(cfg, torch.device("cpu"), dry=True, no_record=True)
+
+    class FakeListener:
+        gas = False
+        brake = False
+
+    class RecordingController:
+        gas_kc = 22
+        brake_kc = 21
+
+        def __init__(self):
+            self.states = []
+            self._prev = KeyState()
+
+        def apply(self, state):
+            changed = state != self._prev
+            self._prev = KeyState(state.gas, state.brake)
+            if changed:
+                self.states.append((state.gas, state.brake))
+            return changed
+
+    app.listener = FakeListener()
+    app.controller = RecordingController()
+    app.mode = Mode.RECORD
+
+    t = threading.Thread(target=app._control_pump, daemon=True)
+    t.start()
+    try:
+        app.listener.gas = True          # press
+        time.sleep(0.15)
+        assert (True, False) in app.controller.states  # applied by the pump
+        app.listener.gas = False         # release
+        time.sleep(0.15)
+        assert app.controller.states[-1] == (False, False)  # release delivered
+    finally:
+        app.stop_event.set()
+        t.join(timeout=2)
+

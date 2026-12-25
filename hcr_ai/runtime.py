@@ -115,6 +115,11 @@ class App:
         self.stop_event = threading.Event()
         self.listener = None
         self._last_ctrl_state = KeyState()
+        # Control is applied by a dedicated ~50 Hz pump (see _control_pump),
+        # decoupled from the slow screenshot/inference loop. _latest_policy_state
+        # is written by step() in PLAY so the pump can forward the agent's plan.
+        self._latest_policy_state = KeyState()
+        self._control_thread = None
 
     # -- mode machine -------------------------------------------------------
     def _mode_for(self, name):
@@ -198,23 +203,57 @@ class App:
         x = preprocess(frame, self.w, self.h, self.resize_mode, self.device)
         with torch.inference_mode():
             result = self.agent.act(x)
-        if self.mode == Mode.RECORD:
-            state = KeyState(self.listener.gas, self.listener.brake) if self.listener else KeyState()
-            try:
-                self.controller.apply(state)
-            except OSError as exc:
-                print(f"[warn] control send failed: {exc}")
-        else:  # PLAY
+        # NOTE: control is NOT applied here. Applying it inside step() bound key
+        # down/up to the adb screenshot rate (~100-500 ms), which made human
+        # presses lag and "stick" during RECORD. The _control_pump thread applies
+        # the current key state at ~50 Hz, decoupled from capture.
+        if self.mode == Mode.PLAY:
             state = actions_to_keystate(result["actions"], self.threshold)
-            self.controller.apply(state)
+            self._latest_policy_state = state
+        else:  # RECORD (and any future human-driven capture mode)
+            state = KeyState(self.listener.gas, self.listener.brake) if self.listener else KeyState()
         if self.recorder is not None:
             self.recorder.add(tensor_to_rgb_uint8(x), state.tuple())
         return result, state
+
+    def _control_pump(self):
+        """Forward the PC keyboard (or, in PLAY, the agent's policy) to the phone
+        at ~50 Hz, independent of the slow screenshot/inference loop.
+
+        This is what keeps key presses responsive: in RECORD the human's key state
+        is applied continuously, not once per captured frame, so taps aren't lost
+        and releases aren't delayed."""
+        while not self.stop_event.is_set():
+            try:
+                if self.mode in (Mode.IDLE, Mode.RECORD):
+                    state = (KeyState(self.listener.gas, self.listener.brake)
+                             if self.listener else KeyState())
+                    changed = state != self._last_ctrl_state
+                    sent = self.controller.apply(state)
+                    if self.mode == Mode.IDLE and changed:
+                        self._last_ctrl_state = state
+                        if sent:
+                            print(f"[control] live: gas={int(state.gas)} "
+                                  f"brake={int(state.brake)} -> sent to phone "
+                                  f"(keycodes {self.controller.gas_kc}/"
+                                  f"{self.controller.brake_kc})")
+                        else:
+                            print(f"[control] live: gas={int(state.gas)} "
+                                  f"brake={int(state.brake)} -> NOT delivered "
+                                  f"(control reconnecting...)")
+                elif self.mode == Mode.PLAY:
+                    self.controller.apply(self._latest_policy_state)
+            except OSError:
+                pass
+            time.sleep(0.02)
 
     def run(self, seconds=None, once=False, initial_mode=None):
         if initial_mode:
             self._apply(self._mode_for(initial_mode))
         self.start_listener()
+        # Dedicated ~50 Hz control pump, decoupled from the slow capture loop.
+        self._control_thread = threading.Thread(target=self._control_pump, daemon=True)
+        self._control_thread.start()
         end = time.time() + seconds if seconds else None
         n = 0
         try:
@@ -233,25 +272,8 @@ class App:
                           f"scale={scale:.2f}")
                     n += 1
                 elif self.mode == Mode.IDLE:
-                    # Live control: your PC keys are forwarded to the phone even
-                    # before you start recording. Good for just playing / testing.
-                    if self.listener is not None:
-                        state = KeyState(self.listener.gas, self.listener.brake)
-                        try:
-                            sent = self.controller.apply(state)
-                        except OSError:
-                            sent = False
-                        if state != self._last_ctrl_state:
-                            self._last_ctrl_state = state
-                            if sent:
-                                print(f"[control] live: gas={int(state.gas)} "
-                                      f"brake={int(state.brake)} -> sent to phone "
-                                      f"(keycodes {self.controller.gas_kc}/"
-                                      f"{self.controller.brake_kc})")
-                            else:
-                                print(f"[control] live: gas={int(state.gas)} "
-                                      f"brake={int(state.brake)} -> NOT delivered "
-                                      f"(control reconnecting...)")
+                    # Live key forwarding is handled by _control_pump, so this
+                    # branch just idles. (Kept for clarity / future idle work.)
                     time.sleep(0.02)
                 else:  # TRAIN
                     time.sleep(0.05)
@@ -262,6 +284,9 @@ class App:
                 self._save_recorder()
             if self.train_thread is not None:
                 self._stop_training()
+            self.stop_event.set()  # stop the control pump too
+            if self._control_thread is not None:
+                self._control_thread.join(timeout=5)
             self.controller.close()
             if self.listener is not None:
                 self.listener.stop()
