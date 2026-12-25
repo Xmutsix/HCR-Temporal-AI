@@ -82,6 +82,44 @@ def parse_packet_header(header: bytes):
     return False, pts_flags, size
 
 
+def frame_to_bgr(frame):
+    """Convert decoded PyAV frames to BGR, bypassing swscale for yuv420p."""
+    pixel_format = getattr(getattr(frame, "format", None), "name", "")
+    if pixel_format != "yuv420p":
+        return frame.to_ndarray(format="bgr24")
+
+    width, height = int(frame.width), int(frame.height)
+    if width <= 0 or height <= 0 or width % 2 or height % 2:
+        raise ValueError(
+            f"yuv420p requires positive even dimensions, got {width}x{height}")
+    if len(frame.planes) != 3:
+        raise ValueError(
+            f"yuv420p expected 3 planes, got {len(frame.planes)}")
+
+    packed_planes = []
+    for plane, plane_width, plane_height in (
+        (frame.planes[0], width, height),
+        (frame.planes[1], width // 2, height // 2),
+        (frame.planes[2], width // 2, height // 2),
+    ):
+        stride = int(plane.line_size)
+        if stride < plane_width:
+            raise ValueError(
+                f"invalid yuv420p plane stride {stride} < width {plane_width}")
+        raw = np.frombuffer(bytes(plane), dtype=np.uint8)
+        required = stride * plane_height
+        if raw.size < required:
+            raise ValueError(
+                f"short yuv420p plane buffer: {raw.size} < {required}")
+        rows = raw[:required].reshape(plane_height, stride)
+        packed_planes.append(rows[:, :plane_width].reshape(-1))
+
+    # OpenCV's I420 layout is Y followed by U then V, with no row padding.
+    i420 = np.concatenate(packed_planes).reshape(height * 3 // 2, width)
+    import cv2
+    return cv2.cvtColor(i420, cv2.COLOR_YUV2BGR_I420)
+
+
 class ScrcpyVideoStream:
     """Start an isolated video-only scrcpy session and decode frames continuously."""
 
@@ -328,7 +366,7 @@ class ScrcpyVideoStream:
                         f"width={frame.width}, height={frame.height}, "
                         f"format={frame_format}, planes={plane_info}")
                     try:
-                        image = frame.to_ndarray(format="bgr24")
+                        image = frame_to_bgr(frame)
                     except Exception:
                         self._diag(
                             "FRAME CONVERSION ERROR: " + frame_info + "\\n" +
