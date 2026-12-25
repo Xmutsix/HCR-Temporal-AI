@@ -104,7 +104,7 @@ class BehavioralCloningTrainer:
         if getattr(self, "_amp_fallback", None):
             self._log(f"AMP WARNING {self._amp_fallback}")
 
-        if os.path.exists(self.checkpoint) or os.path.exists(self.checkpoint + ".bak"):
+        if (os.path.exists(self.checkpoint) or os.path.exists(self.checkpoint + ".tmp")\n                or os.path.exists(self.checkpoint + ".bak")):
             started = time.perf_counter()
             self._log(f"CHECKPOINT LOAD START path={self.checkpoint}")
             state, loaded_path, load_error = load_checkpoint(self.checkpoint, map_location=device)
