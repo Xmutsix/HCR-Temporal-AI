@@ -136,7 +136,7 @@ python train_bc.py --config config/default.yaml --epochs 10
 This is an experimental architecture, not a trained HCR2 player. The visual
 encoder, temporal Transformer and action head are randomly initialized until
 trained. Keep `dry_run: true` (or pass `--dry-run`) until you have trained weights
-and a real device connected.
+and a real device connected. Real-device capture on this branch requires PyAV.
 
 ## Setup (Windows, global Python)
 Use Python 3.10 or 3.11. The launcher uses the `python` executable found first in
@@ -148,7 +148,9 @@ PyTorch/CUDA/OpenCV packages, do not reinstall them just to run this project.
 3. Run `START_HCR.bat` to start the application.
 
 Only install a missing dependency. The required packages are listed in
-`requirements.txt`; install PyTorch separately from the official selector:
+`requirements.txt`; install PyTorch separately from the official selector.
+For the video stream, install only PyAV if CHECK_ENV reports it missing:
+`python -m pip install av`.
 https://pytorch.org/get-started/locally/
 Choose a CUDA wheel compatible with your NVIDIA driver. Do not blindly run
 `pip install -r requirements.txt` over an already working CUDA installation.
