@@ -58,6 +58,15 @@ def parse_session_packet(header: bytes):
     return width, height
 
 
+def merge_h264_config_packet(config_packet, payload: bytes, is_config: bool):
+    """Cache SPS/PPS config packets and prepend them to the next media packet."""
+    if is_config:
+        return payload, None
+    if config_packet is not None:
+        return None, config_packet + payload
+    return None, payload
+
+
 def parse_packet_header(header: bytes):
     """Return (is_session, flags_pts, payload_size) for a 12-byte scrcpy header."""
     if len(header) != 12:
@@ -234,12 +243,10 @@ class ScrcpyVideoStream:
                 # with the following media packet; sending CONFIG by itself
                 # can make avcodec_send_packet() reject the data.
                 is_config = bool(pts_flags & (1 << 62))
-                if is_config:
-                    self._config_packet = payload
+                self._config_packet, payload = merge_h264_config_packet(
+                    self._config_packet, payload, is_config)
+                if payload is None:
                     continue
-                if self._config_packet is not None:
-                    payload = self._config_packet + payload
-                    self._config_packet = None
 
                 pts_us = pts_flags & ((1 << 61) - 1)
                 packet = av.Packet(payload)
