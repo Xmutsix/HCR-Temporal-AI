@@ -103,7 +103,12 @@ class App:
         self.agent = HCRTemporalAgent(cfg)
         ckpt = cfg["learning"].get("checkpoint")
         if ckpt and Path(ckpt).exists():
-            self.agent.load_state_dict(torch.load(ckpt, map_location=device))
+            payload = torch.load(ckpt, map_location=device, weights_only=False)
+            # New checkpoints also contain optimizer/resume metadata; runtime only
+            # needs the model weights. Raw legacy state_dict files remain supported.
+            weights = payload["model_state"] if (
+                isinstance(payload, dict) and "model_state" in payload) else payload
+            self.agent.load_state_dict(weights)
             print(f"[init] loaded weights <- {ckpt}")
         # BatchNorm/Dropout must be in inference mode during live play.
         # Trainer explicitly switches to train() and restores eval() on exit.
@@ -332,9 +337,16 @@ class App:
                     else:
                         gaze = res["gaze"]["center"][0].cpu().numpy()
                         scale = float(res["gaze"]["scale"][0, 0].cpu())
+                        scores = res["actions"][0]
+                        first_gas = float(scores[0, 0].cpu())
+                        first_brake = float(scores[0, 1].cpu())
+                        mean_gas = float(scores[:, 0].mean().cpu())
+                        mean_brake = float(scores[:, 1].mean().cpu())
                         print(f"{n:04d} [play] gas={int(state.gas)} "
-                              f"brake={int(state.brake)} gaze=({gaze[0]:.2f},{gaze[1]:.2f}) "
-                              f"scale={scale:.2f}")
+                              f"brake={int(state.brake)} "
+                              f"p0=({first_gas:.3f},{first_brake:.3f}) "
+                              f"p12_mean=({mean_gas:.3f},{mean_brake:.3f}) "
+                              f"gaze=({gaze[0]:.2f},{gaze[1]:.2f}) scale={scale:.2f}")
                     n += 1
                 elif self.mode == Mode.IDLE:
                     # Live key forwarding is handled by _control_pump, so this
