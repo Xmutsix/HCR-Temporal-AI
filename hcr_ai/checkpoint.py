@@ -26,28 +26,32 @@ def load_checkpoint(path: str, map_location="cpu"):
     A valid .bak is preferred over silently starting with random model weights.
     """
     path = os.fspath(path)
+    temporary = path + ".tmp"
     backup = path + ".bak"
     primary_error = None
 
-    if os.path.exists(path):
+    # A fully written .tmp may survive if Windows/process shutdown happened
+    # after serialization but before the atomic replace. Validate it before use.
+    for candidate in (path, temporary, backup):
+        if not os.path.exists(candidate):
+            continue
         try:
-            return torch.load(path, map_location=map_location, weights_only=False), path, None
+            payload = torch.load(candidate, map_location=map_location, weights_only=False)
         except Exception as exc:
-            primary_error = f"{type(exc).__name__}: {exc}"
-            quarantined = _quarantine(path)
-            print(f"[checkpoint] CORRUPT primary preserved as {quarantined}: {primary_error}")
-
-    if os.path.exists(backup):
-        try:
-            payload = torch.load(backup, map_location=map_location, weights_only=False)
-            print(f"[checkpoint] RECOVERED from backup: {backup}")
-            return payload, backup, primary_error
-        except Exception as exc:
-            backup_error = f"{type(exc).__name__}: {exc}"
-            quarantined = _quarantine(backup)
-            print(f"[checkpoint] CORRUPT backup preserved as {quarantined}: {backup_error}")
+            candidate_error = f"{type(exc).__name__}: {exc}"
+            quarantined = _quarantine(candidate)
+            print(f"[checkpoint] CORRUPT file preserved as {quarantined}: {candidate_error}")
             if primary_error is None:
-                primary_error = backup_error
+                primary_error = candidate_error
+            continue
+
+        if candidate == temporary:
+            os.replace(temporary, path)
+            print(f"[checkpoint] RECOVERED completed temporary checkpoint: {path}")
+            return payload, path, primary_error
+        if candidate == backup:
+            print(f"[checkpoint] RECOVERED from backup: {backup}")
+        return payload, candidate, primary_error
 
     return None, None, primary_error
 
