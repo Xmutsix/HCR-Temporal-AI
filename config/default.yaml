@@ -70,9 +70,11 @@ learning:
   online_updates_enabled: false
   checkpoint_dir: checkpoints
   checkpoint: checkpoints/agent_temporal_v2.pt
-  batch_size: 1
+  batch_size: 4
+  amp: auto                 # BF16 on supported NVIDIA GPUs, otherwise FP16
   lr: 0.0002
   weight_decay: 0.0001
   grad_clip: 1.0
+  save_every_steps: 500    # Atomic model + optimizer checkpoint during an epoch
   save_every_epochs: 1
   max_demos: null
