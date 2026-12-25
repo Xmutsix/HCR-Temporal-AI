@@ -11,7 +11,7 @@ capture:
   backend: scrcpy
   max_size: 1280
   max_fps: 30
-  video_bit_rate: 8000000
+  video_bit_rate: 10000000
   queue_size: 180
   video_port: 27184
 
