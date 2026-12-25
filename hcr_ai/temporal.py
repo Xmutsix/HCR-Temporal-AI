@@ -8,7 +8,11 @@ class TemporalTransformer(nn.Module):
 
     The model only receives past observations at runtime. The last token is the
     decision point, so bidirectional attention inside the supplied history does
-    not expose future game frames.
+    not expose future game frames. A triangular causal mask is intentionally not
+    used: every token in this input window is already in the past relative to the
+    final decision point, and only the final token is returned for prediction.
+    A causal mask would be required if the model emitted predictions at every
+    position of the window, or if future frames were included in the input.
     """
     def __init__(self, dim=512, layers=6, heads=8, dropout=0.1, max_len=32):
         super().__init__()
