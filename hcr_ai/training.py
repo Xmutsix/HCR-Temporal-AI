@@ -213,24 +213,48 @@ class BehavioralCloningTrainer:
                         prep_seconds = time.perf_counter() - prep_started
 
                         self.opt.zero_grad(set_to_none=True)
-                        forward_started = time.perf_counter()
+                        use_cuda_timing = self.device.type == "cuda"
+                        if use_cuda_timing:
+                            forward_begin = torch.cuda.Event(enable_timing=True)
+                            forward_end = torch.cuda.Event(enable_timing=True)
+                            backward_begin = torch.cuda.Event(enable_timing=True)
+                            backward_end = torch.cuda.Event(enable_timing=True)
+                            optimizer_begin = torch.cuda.Event(enable_timing=True)
+                            optimizer_end = torch.cuda.Event(enable_timing=True)
+                            forward_begin.record()
+                        else:
+                            forward_started = time.perf_counter()
+
                         latent, _ = self.agent(batch_frames)
                         loss = self.agent.policy.loss(
                             latent, batch_actions, pos_weight=self.pos_weight)
-                        forward_seconds = time.perf_counter() - forward_started
+                        if use_cuda_timing:
+                            forward_end.record()
+                            backward_begin.record()
+                        else:
+                            forward_seconds = time.perf_counter() - forward_started
+                            backward_started = time.perf_counter()
 
-                        backward_started = time.perf_counter()
                         loss.backward()
                         torch.nn.utils.clip_grad_norm_(
                             self.agent.parameters(), self.grad_clip)
-                        backward_seconds = time.perf_counter() - backward_started
+                        if use_cuda_timing:
+                            backward_end.record()
+                            optimizer_begin.record()
+                        else:
+                            backward_seconds = time.perf_counter() - backward_started
+                            optimizer_started = time.perf_counter()
 
-                        optimizer_started = time.perf_counter()
                         self.opt.step()
-                        optimizer_seconds = time.perf_counter() - optimizer_started
-
-                        if self.device.type == "cuda":
+                        if use_cuda_timing:
+                            optimizer_end.record()
                             torch.cuda.synchronize(self.device)
+                            forward_seconds = forward_begin.elapsed_time(forward_end) / 1000.0
+                            backward_seconds = backward_begin.elapsed_time(backward_end) / 1000.0
+                            optimizer_seconds = optimizer_begin.elapsed_time(optimizer_end) / 1000.0
+                        else:
+                            optimizer_seconds = time.perf_counter() - optimizer_started
+
                         step_seconds = time.perf_counter() - step_started
                         loss_value = float(loss.detach().item())
                         self.global_step += 1
