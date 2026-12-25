@@ -285,3 +285,41 @@ play well.
 screenshots (historically 100–500 ms each). Manual key forwarding is decoupled
 from capture, but autonomous reaction speed and temporal data quality remain
 limited. Persistent scrcpy video capture with timestamps is the next P0 task.
+
+## 2026-12-25 — persistent scrcpy video stream branch
+
+New branch: `realtime-scrcpy-stream`, based on `temporal-transformer-v2`.
+
+Implemented in code (not yet run on the user's Windows/Android device):
+
+- New `hcr_ai/video.py`: dedicated scrcpy H.264 video-only session with SCID
+  `7e57a11c`, TCP forward port 27184, persistent socket, 12-byte packet parsing,
+  session-size updates, PyAV decoding, bounded frame queue, drop counter and
+  latest-frame access for low-latency PLAY.
+- Existing control-only scrcpy remains separate on port 27183; video session uses
+  its own abstract socket name so the two transports do not consume each other's
+  connections.
+- Runtime starts the video stream on real-device runs. RECORD drains queued
+  frames and does not run model inference on every human frame. PLAY takes the
+  latest frame and drops stale queued observations to avoid accumulating lag.
+- Keyboard listener keeps a monotonic timestamped state history; RECORD labels
+  each decoded frame using the latest keyboard state at or before its receive time.
+- Added PyAV dependency and CHECK_ENV check. Install only if missing:
+  `python -m pip install av`.
+- Default capture config: max_size 1280, max_fps 30, bitrate 8 Mbps, queue 180.
+
+Critical validation still required:
+
+1. Run `python -m pytest -q` on Windows; protocol parser tests are added.
+2. Confirm scrcpy-server version accepts SCID + video-only args and that the
+   forward handshake is dummy byte + 64-byte device name + 12-byte H.264 metadata.
+3. Verify both scrcpy sessions coexist and keyboard control remains responsive.
+4. Measure decoded FPS, dropped frames, queue depth, inference FPS and real
+   frame-to-key latency on the Android phone.
+5. Check recorded demo timestamps/actions manually before using them for training.
+
+This branch is experimental. Do not merge it or claim "instant" response until
+these device-level checks pass. Even a healthy 30 FPS stream has frame cadence,
+USB/decoder latency and inference latency; it is low-latency streaming, not zero
+latency. A control-server reconnect may still require special handling if it
+causes the legacy launcher to restart the other scrcpy session.

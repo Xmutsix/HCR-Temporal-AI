@@ -11,3 +11,5 @@ Pillow>=12.0
 # PC keyboard listener for capturing human play and hotkeys (train/play on the
 # user's machine; not required for headless runs or tests).
 pynput>=1.7
+# PyAV decodes the persistent H.264 stream received from scrcpy.
+av>=12.0

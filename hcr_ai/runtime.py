@@ -30,6 +30,7 @@ from .control import build_controller, KeyState, actions_to_keystate
 from .dataset import DemoRecorder
 from . import listener as listener_mod
 from .training import BehavioralCloningTrainer
+from .video import ScrcpyVideoStream
 
 
 class Mode(Enum):
@@ -110,10 +111,26 @@ class App:
         parameter_count = self.agent.parameter_count()
         print(f"[model] HCR Temporal v2: {parameter_count / 1_000_000:.2f}M parameters")
         self.controller = build_controller(cfg, self.adb, dry)
+        self.video_stream = None
+        cap = cfg.get("capture", {})
+        if not dry and cap.get("backend", "scrcpy") == "scrcpy":
+            self.video_stream = ScrcpyVideoStream(
+                self.adb, server_jar=ctl.get("scrcpy_server"),
+                version=ctl.get("scrcpy_version"), port=cap.get("video_port", 27184),
+                max_size=cap.get("max_size", 1280), max_fps=cap.get("max_fps", 30),
+                bit_rate=cap.get("video_bit_rate", 8000000),
+                queue_size=cap.get("queue_size", 180))
+            try:
+                self.video_stream.start()
+            except Exception:
+                self.video_stream.close()
+                self.controller.close()
+                raise
 
         self.mode = Mode.IDLE
         self.recorder = None
         self.lock = threading.Lock()
+        self.recorder_lock = threading.Lock()
         self.train_stop = threading.Event()
         self.train_thread = None
         self.stop_event = threading.Event()
@@ -149,6 +166,9 @@ class App:
             if p["reset_agent"]:
                 self.agent.reset()
             if p["new_recorder"] and not self.no_record:
+                # Discard idle frames so a new demo never inherits stale images.
+                if self.video_stream is not None:
+                    self.video_stream.drain()
                 # Compression belongs to the dataset config. Keeping frames as
                 # JPEG avoids multi-gigabyte RAM spikes during long recordings.
                 self.recorder = DemoRecorder(
@@ -180,13 +200,14 @@ class App:
         return True
 
     def _save_recorder(self):
-        if self.recorder and len(self.recorder) > 0:
-            Path(self.dataset_dir).mkdir(parents=True, exist_ok=True)
-            stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-            kind = "human" if self.mode == Mode.RECORD else "agent"
-            path = self.recorder.save(f"{self.dataset_dir}/{kind}_{stamp}.pt")
-            print(f"[record] saved {len(self.recorder)} frames -> {path}")
-        self.recorder = None
+        with self.recorder_lock:
+            recorder, self.recorder = self.recorder, None
+            if recorder and len(recorder) > 0:
+                Path(self.dataset_dir).mkdir(parents=True, exist_ok=True)
+                stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+                kind = "human" if self.mode == Mode.RECORD else "agent"
+                path = recorder.save(f"{self.dataset_dir}/{kind}_{stamp}.pt")
+                print(f"[record] saved {len(recorder)} frames -> {path}")
 
     # -- input / listener ---------------------------------------------------
     def start_listener(self):
@@ -214,21 +235,43 @@ class App:
 
     # -- capture loop -------------------------------------------------------
     def step(self):
-        frame = self.adb.screenshot()
+        # RECORD is a capture/labeling task, not an inference task. Drain every
+        # decoded frame and align it with the keyboard state at its receive time.
+        if self.video_stream is not None and self.mode == Mode.RECORD:
+            packets = self.video_stream.read_all(timeout=2.0)
+            last_keys = (False, False)
+            with self.recorder_lock:
+                recorder = self.recorder
+                if recorder is not None:
+                    for item in packets:
+                        resized = preprocess(
+                            item.image_bgr, self.w, self.h, self.resize_mode,
+                            torch.device("cpu"))
+                        image = tensor_to_rgb_uint8(resized)
+                        if self.listener and hasattr(self.listener, "state_at"):
+                            last_keys = self.listener.state_at(item.received_ns)
+                        elif self.listener:
+                            last_keys = self.listener.state()
+                        recorder.add(image, last_keys)
+            return None, KeyState.from_tuple(last_keys)
+
+        if self.video_stream is not None:
+            packet = self.video_stream.read_latest(timeout=2.0)
+            frame = packet.image_bgr
+        else:
+            frame = self.adb.screenshot()
         x = preprocess(frame, self.w, self.h, self.resize_mode, self.device)
         with torch.inference_mode():
             result = self.agent.act(x)
-        # NOTE: control is NOT applied here. Applying it inside step() bound key
-        # down/up to the adb screenshot rate (~100-500 ms), which made human
-        # presses lag and "stick" during RECORD. The _control_pump thread applies
-        # the current key state at ~50 Hz, decoupled from capture.
         if self.mode == Mode.PLAY:
             state = actions_to_keystate(result["actions"], self.threshold)
             self._latest_policy_state = state
-        else:  # RECORD (and any future human-driven capture mode)
+        else:
             state = KeyState(self.listener.gas, self.listener.brake) if self.listener else KeyState()
         if self.recorder is not None:
-            self.recorder.add(tensor_to_rgb_uint8(x), state.tuple())
+            with self.recorder_lock:
+                if self.recorder is not None:
+                    self.recorder.add(tensor_to_rgb_uint8(x), state.tuple())
         return result, state
 
     def _control_pump(self):
@@ -280,11 +323,18 @@ class App:
                         print(f"[warn] frame error: {exc}")
                         time.sleep(0.2)
                         continue
-                    gaze = res["gaze"]["center"][0].cpu().numpy()
-                    scale = float(res["gaze"]["scale"][0, 0].cpu())
-                    print(f"{n:04d} [{self.mode.value}] gas={int(state.gas)} "
-                          f"brake={int(state.brake)} gaze=({gaze[0]:.2f},{gaze[1]:.2f}) "
-                          f"scale={scale:.2f}")
+                    if res is None:
+                        if self.video_stream is not None and n % 30 == 0:
+                            print(f"[record] fps={self.video_stream.current_fps:.1f} "
+                                  f"decoded={self.video_stream.frames_decoded} "
+                                  f"dropped={self.video_stream.frames_dropped} "
+                                  f"queued={self.video_stream.frames.qsize()}")
+                    else:
+                        gaze = res["gaze"]["center"][0].cpu().numpy()
+                        scale = float(res["gaze"]["scale"][0, 0].cpu())
+                        print(f"{n:04d} [play] gas={int(state.gas)} "
+                              f"brake={int(state.brake)} gaze=({gaze[0]:.2f},{gaze[1]:.2f}) "
+                              f"scale={scale:.2f}")
                     n += 1
                 elif self.mode == Mode.IDLE:
                     # Live key forwarding is handled by _control_pump, so this
@@ -302,6 +352,8 @@ class App:
             self.stop_event.set()  # stop the control pump too
             if self._control_thread is not None:
                 self._control_thread.join(timeout=5)
+            if self.video_stream is not None:
+                self.video_stream.close()
             self.controller.close()
             if self.listener is not None:
                 self.listener.stop()

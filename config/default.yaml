@@ -7,6 +7,14 @@ runtime:
   dry_run: true
   adb_serial: null
 
+capture:
+  backend: scrcpy
+  max_size: 1280
+  max_fps: 30
+  video_bit_rate: 8000000
+  queue_size: 180
+  video_port: 27184
+
 vision:
   peripheral_size: [160, 90]
   medium_size: [320, 180]

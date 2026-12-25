@@ -1,0 +1,298 @@
+"""Low-latency persistent scrcpy H.264 video capture.
+
+Uses a dedicated scrcpy server session (unique SCID) so the existing, proven
+control-only scrcpy session remains independent. Frames are decoded continuously
+with PyAV and exposed through a bounded latest-frame queue.
+"""
+from __future__ import annotations
+
+import os
+import queue
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+from dataclasses import dataclass
+from fractions import Fraction
+
+import numpy as np
+
+
+H264_CODEC_ID = 0x68323634
+MAX_PACKET_SIZE = 10 * 1024 * 1024
+VIDEO_SCID = "7e57a11c"
+VIDEO_PORT = 27184
+
+
+@dataclass
+class CapturedFrame:
+    image_bgr: np.ndarray
+    pts_us: int
+    received_ns: int
+    sequence: int
+
+
+def recv_exact(sock: socket.socket, size: int) -> bytes:
+    chunks = bytearray()
+    while len(chunks) < size:
+        part = sock.recv(size - len(chunks))
+        if not part:
+            raise ConnectionError("scrcpy video socket closed")
+        chunks.extend(part)
+    return bytes(chunks)
+
+
+def parse_packet_header(header: bytes):
+    """Return (is_session, flags_pts, payload_size) for a 12-byte scrcpy header."""
+    if len(header) != 12:
+        raise ValueError("scrcpy packet header must be 12 bytes")
+    if header[0] & 0x80:
+        return True, 0, 0
+    pts_flags = struct.unpack(">Q", header[:8])[0]
+    size = struct.unpack(">I", header[8:])[0]
+    if size <= 0 or size > MAX_PACKET_SIZE:
+        raise ValueError(f"invalid scrcpy video packet size: {size}")
+    return False, pts_flags, size
+
+
+class ScrcpyVideoStream:
+    """Start an isolated video-only scrcpy session and decode frames continuously."""
+
+    def __init__(self, adb, server_jar=None, version=None, host="127.0.0.1",
+                 port=VIDEO_PORT, max_size=1280, max_fps=30, bit_rate=8_000_000,
+                 queue_size=180, log_path=None):
+        self.adb = adb
+        self.server_jar = server_jar
+        self.version = version
+        self.host, self.port = host, int(port)
+        self.max_size, self.max_fps = int(max_size), int(max_fps)
+        self.bit_rate = int(bit_rate)
+        self.log_path = log_path or os.path.join(
+            tempfile.gettempdir(), "hcr_scrcpy_video.log")
+        self.frames = queue.Queue(maxsize=max(2, int(queue_size)))
+        self.stop_event = threading.Event()
+        self.thread = None
+        self.sock = None
+        self.log_file = None
+        self.process = None
+        self.codec_id = None
+        self.width = self.height = 0
+        self.frames_decoded = 0
+        self.frames_dropped = 0
+        self.current_fps = 0.0
+        self._fps_window_start = time.monotonic()
+        self._fps_window_count = 0
+        self.last_error = None
+        self._decoder = None
+
+    @staticmethod
+    def _find_server():
+        from .control import _find_scrcpy_server, _scrcpy_version
+        return _find_scrcpy_server(), _scrcpy_version
+
+    def start(self):
+        from .control import _find_scrcpy_server, _scrcpy_version
+        jar = self.server_jar or _find_scrcpy_server()
+        if not jar or not os.path.isfile(jar):
+            raise FileNotFoundError(
+                "scrcpy-server not found; install scrcpy or set control.scrcpy_server")
+        version = self.version or _scrcpy_version(jar) or "2.4"
+        # This SCID and port isolate video from the existing control-only session.
+        abstract = f"localabstract:scrcpy_{self._scid_hex()}"
+        try:
+            self.adb.shell("pkill", "-f", f"scrcpy.Server.*scid={self._scid_hex()}")
+        except Exception:
+            pass
+        time.sleep(0.2)
+        subprocess.run(self.adb._base() + ["forward", "--remove", f"tcp:{self.port}"],
+                       capture_output=True, timeout=self.adb.timeout)
+        self.adb.push(jar, "/data/local/tmp/hcr-scrcpy-video.jar")
+        self.adb.forward(f"tcp:{self.port}", abstract)
+        self.log_file = open(self.log_path, "w", buffering=1)
+        args = [
+            "shell", "CLASSPATH=/data/local/tmp/hcr-scrcpy-video.jar",
+            "app_process", "/", "com.genymobile.scrcpy.Server", str(version),
+            "tunnel_forward=true", "video=true", "audio=false", "control=false",
+            "cleanup=false", f"scid={self._scid_hex()}",
+            f"max_size={self.max_size}", f"max_fps={self.max_fps}",
+            f"video_bit_rate={self.bit_rate}", "send_frame_meta=true",
+            "send_device_meta=true",
+            # scrcpy 4.0+ renamed send_codec_meta to send_stream_meta.
+            ("send_stream_meta=true" if tuple(int(x) for x in version.split(".")[:2]) >= (4, 0)
+             else "send_codec_meta=true"),
+        ]
+        self.process = subprocess.Popen(
+            self.adb._base() + args, stdout=self.log_file, stderr=self.log_file)
+        # With adb forward, the local TCP listener may accept before the remote
+        # Android abstract socket is ready. Therefore a successful TCP connect is
+        # not enough: retry the complete scrcpy handshake until metadata arrives.
+        deadline = time.monotonic() + 15
+        last = None
+        while time.monotonic() < deadline:
+            candidate = None
+            try:
+                candidate = socket.create_connection((self.host, self.port), timeout=1.0)
+                candidate.settimeout(1.5)
+                # First socket in forward mode: dummy byte, 64-byte device name,
+                # then stream metadata (codec id + initial width + height).
+                dummy = recv_exact(candidate, 1)
+                if dummy != b"\x00":
+                    raise RuntimeError(
+                        f"unexpected scrcpy forward handshake byte: {dummy!r}")
+                recv_exact(candidate, 64)
+                codec, width, height = struct.unpack(">III", recv_exact(candidate, 12))
+                if codec != H264_CODEC_ID:
+                    raise RuntimeError(
+                        f"scrcpy video codec 0x{codec:08x} is not H.264")
+                if not width or not height:
+                    raise RuntimeError("scrcpy returned invalid video dimensions")
+                self.sock = candidate
+                self.codec_id, self.width, self.height = codec, width, height
+                break
+            except (OSError, ConnectionError, RuntimeError, struct.error) as exc:
+                last = exc
+                if candidate is not None:
+                    try:
+                        candidate.close()
+                    except OSError:
+                        pass
+                if self.process is not None and self.process.poll() is not None:
+                    break
+                time.sleep(0.15)
+        if self.sock is None:
+            try:
+                with open(self.log_path, "r", errors="replace") as log:
+                    server_log = "".join(log.readlines()[-40:])
+            except OSError:
+                server_log = "(server log unavailable)"
+            exit_code = self.process.poll() if self.process is not None else "unknown"
+            raise ConnectionError(
+                f"scrcpy video handshake failed after 15s: {last}\n"
+                f"Server process exit code: {exit_code}\n"
+                f"Server log:\n{server_log}")
+        self.sock.settimeout(None)
+        try:
+            import av
+        except ImportError as exc:
+            raise RuntimeError(
+                "PyAV is required for persistent scrcpy video decoding. "
+                "Install only this package: python -m pip install av") from exc
+        self._decoder = av.CodecContext.create("h264", "r")
+        self.sock.settimeout(None)
+        self.thread = threading.Thread(target=self._reader, name="scrcpy-video", daemon=True)
+        self.thread.start()
+        print(f"[video] scrcpy H.264 stream {self.width}x{self.height} "
+              f"at up to {self.max_fps} FPS (SCID {self._scid_hex()})")
+        return self
+
+    @staticmethod
+    def _scid_hex():
+        return VIDEO_SCID
+
+    def _reader(self):
+        import av
+        try:
+            while not self.stop_event.is_set():
+                header = recv_exact(self.sock, 12)
+                is_session, pts_flags, size = parse_packet_header(header)
+                if is_session:
+                    self.width, self.height = struct.unpack(">II", header[4:12])
+                    continue
+                payload = recv_exact(self.sock, size)
+                is_config = bool(pts_flags & (1 << 63))
+                pts_us = pts_flags & ((1 << 62) - 1)
+                packet = av.Packet(payload)
+                packet.pts = None if is_config else pts_us
+                packet.dts = packet.pts
+                packet.time_base = Fraction(1, 1_000_000)
+                decoded = self._decoder.decode(packet)
+                for frame in decoded:
+                    image = frame.to_ndarray(format="bgr24")
+                    self.frames_decoded += 1
+                    self._fps_window_count += 1
+                    now = time.monotonic()
+                    elapsed = now - self._fps_window_start
+                    if elapsed >= 1.0:
+                        self.current_fps = self._fps_window_count / elapsed
+                        self._fps_window_count = 0
+                        self._fps_window_start = now
+                    item = CapturedFrame(
+                        image_bgr=image, pts_us=int(frame.pts or pts_us),
+                        received_ns=time.monotonic_ns(), sequence=self.frames_decoded)
+                    try:
+                        self.frames.put_nowait(item)
+                    except queue.Full:
+                        try:
+                            self.frames.get_nowait()
+                        except queue.Empty:
+                            pass
+                        self.frames_dropped += 1
+                        self.frames.put_nowait(item)
+        except Exception as exc:
+            if not self.stop_event.is_set():
+                self.last_error = exc
+                print(f"[video] stream stopped: {exc}")
+
+    def read_latest(self, timeout=2.0):
+        """Wait for a frame, then discard stale queued frames to minimize PLAY latency."""
+        try:
+            item = self.frames.get(timeout=timeout)
+        except queue.Empty:
+            if self.last_error is not None:
+                raise RuntimeError(f"scrcpy video decoder failed: {self.last_error}")
+            raise
+        while True:
+            try:
+                item = self.frames.get_nowait()
+            except queue.Empty:
+                return item
+
+    def read_all(self, timeout=2.0):
+        """Wait for one frame, then return the full queued batch for loss-minimized RECORD."""
+        try:
+            items = [self.frames.get(timeout=timeout)]
+        except queue.Empty:
+            if self.last_error is not None:
+                raise RuntimeError(f"scrcpy video decoder failed: {self.last_error}")
+            raise
+        items.extend(self.drain())
+        return items
+
+    def drain(self):
+        """Return all currently queued frames in timestamp order (for RECORD)."""
+        items = []
+        while True:
+            try:
+                items.append(self.frames.get_nowait())
+            except queue.Empty:
+                return items
+
+    def close(self):
+        self.stop_event.set()
+        if self.sock is not None:
+            try:
+                self.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+        if self.thread is not None:
+            self.thread.join(timeout=3)
+        if self.process is not None and self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+        try:
+            subprocess.run(self.adb._base() + [
+                "forward", "--remove", f"tcp:{self.port}"],
+                capture_output=True, timeout=self.adb.timeout)
+        except Exception:
+            pass
+        if self.log_file is not None:
+            self.log_file.close()
