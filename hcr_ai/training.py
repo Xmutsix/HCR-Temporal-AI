@@ -12,6 +12,7 @@ import torch.nn.functional as F
 import torch
 
 from .dataset import iter_demo_paths, load_demo, load_demo_labels
+from .checkpoint import load_checkpoint, save_checkpoint
 
 
 def _as_chw(frames):
@@ -103,20 +104,26 @@ class BehavioralCloningTrainer:
         if getattr(self, "_amp_fallback", None):
             self._log(f"AMP WARNING {self._amp_fallback}")
 
-        if os.path.exists(self.checkpoint):
+        if os.path.exists(self.checkpoint) or os.path.exists(self.checkpoint + ".bak"):
             started = time.perf_counter()
             self._log(f"CHECKPOINT LOAD START path={self.checkpoint}")
-            state = torch.load(self.checkpoint, map_location=device, weights_only=False)
-            if isinstance(state, dict) and "model_state" in state:
-                agent.load_state_dict(state["model_state"])
-                self.resume_payload = state
-                self.global_step = int(state.get("global_step", 0))
+            state, loaded_path, load_error = load_checkpoint(self.checkpoint, map_location=device)
+            if state is not None:
+                if isinstance(state, dict) and "model_state" in state:
+                    agent.load_state_dict(state["model_state"])
+                    self.resume_payload = state
+                    self.global_step = int(state.get("global_step", 0))
+                else:
+                    # Backward compatibility with checkpoints containing a raw state_dict.
+                    agent.load_state_dict(state)
+                self._log(
+                    f"CHECKPOINT LOAD DONE source={loaded_path}; "
+                    f"seconds={time.perf_counter() - started:.2f}; "
+                    f"resume_step={self.global_step}")
             else:
-                # Backward compatibility with checkpoints containing a raw state_dict.
-                agent.load_state_dict(state)
-            self._log(
-                f"CHECKPOINT LOAD DONE seconds={time.perf_counter() - started:.2f}; "
-                f"resume_step={self.global_step}")
+                self._log(
+                    "CHECKPOINT RECOVERY FAILED: starting from fresh model weights; "
+                    f"training demos remain untouched; error={load_error}")
 
         agent.to(device).train()
         started = time.perf_counter()
@@ -442,8 +449,7 @@ class BehavioralCloningTrainer:
             "scaler_state": self.scaler.state_dict(),
             "global_step": self.global_step,
         }
-        torch.save(payload, temporary)
-        os.replace(temporary, self.checkpoint)
+        save_checkpoint(payload, self.checkpoint)
         self._log(
             f"CHECKPOINT SAVED path={self.checkpoint}; step={self.global_step}; "
             f"seconds={time.perf_counter() - started:.2f}")
