@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import os
+import random
 import tempfile
 import threading
 import time
+
+import torch.nn.functional as F
 
 import torch
 
@@ -70,6 +73,8 @@ class BehavioralCloningTrainer:
         self.save_every = max(1, int(learn.get("save_every_epochs", 1)))
         self.save_every_steps = max(0, int(learn.get("save_every_steps", 500)))
         self.max_demos = learn.get("max_demos")
+        self.validation_fraction = float(learn.get("validation_fraction", 0.15))
+        self.validation_seed = int(learn.get("validation_seed", 42))
         amp_mode = str(learn.get("amp", "auto")).lower()
         self.amp_enabled = self.device.type == "cuda" and amp_mode != "off"
         self.amp_dtype = torch.float16
@@ -137,6 +142,96 @@ class BehavioralCloningTrainer:
             paths = paths[-limit:] if limit else []
         return paths
 
+    def _split_paths(self, paths):
+        """Hold out complete human demos so adjacent overlapping clips cannot leak."""
+        human = [p for p in paths if os.path.basename(p).lower().startswith("human_")]
+        if len(human) < 4 or self.validation_fraction <= 0:
+            self._log(
+                f"VALIDATION DISABLED human_demos={len(human)} "
+                f"fraction={self.validation_fraction:.3f}; need at least 4 human demos")
+            return paths, []
+        count = max(1, int(round(len(human) * self.validation_fraction)))
+        count = min(count, len(human) - 2)
+        rng = random.Random(self.validation_seed)
+        held_out = set(rng.sample(human, count))
+        train_paths = [p for p in paths if p not in held_out]
+        val_paths = sorted(held_out)
+        self._log(
+            f"DATASET SPLIT train={len(train_paths)} validation={len(val_paths)} "
+            f"(held out whole human demos; seed={self.validation_seed})")
+        return train_paths, val_paths
+
+    @torch.inference_mode()
+    def _validate(self, paths):
+        """Evaluate future-pedal prediction on demos never used for gradient updates."""
+        if not paths:
+            return
+        self.agent.eval()
+        loss_sum, sample_count = 0.0, 0
+        tp = torch.zeros(2, dtype=torch.float64)
+        fp = torch.zeros(2, dtype=torch.float64)
+        fn = torch.zeros(2, dtype=torch.float64)
+        actual = torch.zeros(2, dtype=torch.float64)
+        predicted = torch.zeros(2, dtype=torch.float64)
+
+        for path in paths:
+            demo = load_demo(path)
+            frames = _as_chw(demo["frames"])
+            keys = demo["keys"].float()
+            count = int(frames.shape[0]) - self.seq - self.horizon + 1
+            if count <= 0:
+                continue
+            for offset in range(0, count, self.batch):
+                starts = list(range(offset, min(offset + self.batch, count)))
+                batch_frames = torch.stack([
+                    frames[i:i + self.seq] for i in starts
+                ]).to(self.device, non_blocking=True).float().div_(255.0)
+                batch_actions = torch.stack([
+                    keys[i + self.seq:i + self.seq + self.horizon]
+                    for i in starts
+                ]).to(self.device, non_blocking=True)
+                with torch.autocast(
+                    device_type=self.device.type,
+                    dtype=self.amp_dtype,
+                    enabled=self.amp_enabled
+                ):
+                    latent, _ = self.agent(batch_frames)
+                    logits = self.agent.policy(latent)
+                    loss = F.binary_cross_entropy_with_logits(
+                        logits, batch_actions.to(dtype=logits.dtype),
+                        pos_weight=self.pos_weight.to(dtype=logits.dtype))
+                probs = torch.sigmoid(logits)
+                pred = probs >= 0.5
+                target = batch_actions >= 0.5
+                dims = (0, 1)
+                tp += (pred & target).sum(dim=dims).double().cpu()
+                fp += (pred & ~target).sum(dim=dims).double().cpu()
+                fn += (~pred & target).sum(dim=dims).double().cpu()
+                actual += target.sum(dim=dims).double().cpu()
+                predicted += pred.sum(dim=dims).double().cpu()
+                loss_sum += float(loss.item()) * len(starts)
+                sample_count += len(starts)
+                del batch_frames, batch_actions, logits, probs, loss
+
+        if sample_count == 0:
+            self._log("VALIDATION SKIPPED: no usable validation clips")
+            return
+        avg_loss = loss_sum / sample_count
+        metrics = []
+        for index, name in enumerate(("gas", "brake")):
+            precision = tp[index] / (tp[index] + fp[index]).clamp_min(1.0)
+            recall = tp[index] / (tp[index] + fn[index]).clamp_min(1.0)
+            f1 = 2 * precision * recall / (precision + recall).clamp_min(1e-12)
+            actual_rate = actual[index] / (sample_count * self.horizon)
+            predicted_rate = predicted[index] / (sample_count * self.horizon)
+            metrics.append(
+                f"{name}[P={precision.item():.3f},R={recall.item():.3f},"
+                f"F1={f1.item():.3f},true={actual_rate.item():.3f},"
+                f"pred={predicted_rate.item():.3f}]")
+        self._log(
+            f"VALIDATION loss={avg_loss:.6f}; clips={sample_count}; "
+            + " ".join(metrics))
+
     def _compute_pos_weight(self, paths, stop_event):
         started = time.perf_counter()
         self._log(f"CLASS BALANCE START demos={len(paths)} (labels only; no image decode)")
@@ -176,28 +271,31 @@ class BehavioralCloningTrainer:
                 self.agent.eval()
                 return
 
-            self._log(f"DATASET FOUND demos={len(paths)} directory={self.dataset_dir}")
-            self.pos_weight = self._compute_pos_weight(paths, stop_event)
+            train_paths, val_paths = self._split_paths(paths)
+            self._log(
+                f"DATASET FOUND total={len(paths)} train={len(train_paths)} "
+                f"validation={len(val_paths)} directory={self.dataset_dir}")
+            self.pos_weight = self._compute_pos_weight(train_paths, stop_event)
             if stop_event.is_set():
                 self._log("STOP REQUESTED during class-balance scan")
                 self.agent.eval()
                 return
 
             self._log(
-                f"TRAIN START demos={len(paths)} device={self.device}; "
-                f"pedal pos_weight={self.pos_weight.tolist()}")
+                f"TRAIN START demos={len(train_paths)} validation={len(val_paths)} "
+                f"device={self.device}; pedal pos_weight={self.pos_weight.tolist()}")
             epoch = 0
             while not stop_event.is_set():
                 epoch_started = time.perf_counter()
                 self.agent.train()
                 total_loss, batches = 0.0, 0
-                file_order = torch.randperm(len(paths)).tolist()
+                file_order = torch.randperm(len(train_paths)).tolist()
                 self._log(f"EPOCH {epoch + 1} START demo_order_ready={len(file_order)}")
 
                 for file_position, file_index in enumerate(file_order, 1):
                     if stop_event.is_set():
                         break
-                    path = paths[file_index]
+                    path = train_paths[file_index]
                     load_started = time.perf_counter()
                     self._log(
                         f"DEMO LOAD START epoch={epoch + 1} "
@@ -309,6 +407,8 @@ class BehavioralCloningTrainer:
                     f"EPOCH {epoch} DONE avg_loss={total_loss / batches:.6f}; "
                     f"steps={batches}; seconds={time.perf_counter() - epoch_started:.2f}; "
                     f"total_steps={self.global_step}")
+                if val_paths:
+                    self._validate(val_paths)
                 if epoch % self.save_every == 0:
                     self.save()
                 if max_epochs is not None and epoch >= max_epochs:
