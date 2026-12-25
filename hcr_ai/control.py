@@ -35,6 +35,17 @@ _KEYCODE_MSG = struct.Struct(">bbiii")  # type, action, keycode, repeat, meta_st
 TYPE_INJECT_KEYCODE = 0
 ACTION_DOWN, ACTION_UP = 0, 1
 
+# Where the scrcpy server's stdout/stderr is logged (for diagnosis).
+SCRCPY_LOG_PATH = os.path.join(tempfile.gettempdir(), "hcr_scrcpy_server.log")
+
+
+def _tail_log(path, n=25):
+    try:
+        with open(path, "r", errors="replace") as f:
+            return "".join(f.readlines()[-n:])
+    except OSError:
+        return ""
+
 
 @dataclass
 class KeyState:
@@ -67,15 +78,21 @@ class KeyboardController(ABC):
         self._prev = KeyState()
 
     def apply(self, state: KeyState):
+        sent = False
         if state.gas and not self._prev.gas:
             self._down(self.gas_kc)
+            sent = True
         elif not state.gas and self._prev.gas:
             self._up(self.gas_kc)
+            sent = True
         if state.brake and not self._prev.brake:
             self._down(self.brake_kc)
+            sent = True
         elif not state.brake and self._prev.brake:
             self._up(self.brake_kc)
+            sent = True
         self._prev = KeyState(state.gas, state.brake)
+        return sent
 
     @abstractmethod
     def _down(self, keycode: int): ...
@@ -113,10 +130,11 @@ class AdbKeyboardController(KeyboardController):
 
     def _down(self, keycode):
         self.adb.keyevent(keycode)
+        return True
 
     def _up(self, keycode):
         # Cannot release a tap; the game treats a brief tap as a short press.
-        pass
+        return False
 
 
 class ScrcpyKeyboardController(KeyboardController):
@@ -125,14 +143,18 @@ class ScrcpyKeyboardController(KeyboardController):
     def __init__(self, host, port, gas_keycode, brake_keycode, timeout=5.0):
         super().__init__(gas_keycode, brake_keycode)
         self.sock = socket.create_connection((host, port), timeout)
+        # Short timeout just for the connect-handshake read; blocking afterwards.
+        self.sock.settimeout(0.5)
         self.alive = True
         self._read_handshake()
+        self.sock.settimeout(None)
 
     def _read_handshake(self):
-        """Consume the device name + screen size the server sends on connect.
+        """Drain the device-name + screen-size message the server sends on connect.
 
-        We don't use it, but draining it keeps the protocol correct (some server
-        builds close the control socket if the client never reads it)."""
+        On some server builds the control socket is closed if the client never
+        reads it, so we consume it with a short timeout and tolerate its absence
+        (in control-only mode the server may not send one)."""
         try:
             (nlen,) = struct.unpack(">I", self._recv_exact(4))
             if nlen:
@@ -154,15 +176,16 @@ class ScrcpyKeyboardController(KeyboardController):
         try:
             self.sock.sendall(_KEYCODE_MSG.pack(TYPE_INJECT_KEYCODE, action,
                                                 int(keycode), 0, 0))
+            return True
         except OSError:
             self.alive = False
-            raise
+            return False
 
     def _down(self, keycode):
-        self._send(keycode, ACTION_DOWN)
+        return self._send(keycode, ACTION_DOWN)
 
     def _up(self, keycode):
-        self._send(keycode, ACTION_UP)
+        return self._send(keycode, ACTION_UP)
 
     def close(self):
         self.alive = False
@@ -265,7 +288,7 @@ def _wait_for_socket(host, port, timeout):
 
 
 def launch_scrcpy_server(adb, port=27183, server_jar=None, version=None, max_size=0,
-                         poll=12.0, log_path=None):
+                         poll=12.0, log_path=None, keyboard_mode="sdk"):
     """Push and start the scrcpy control server, forward a local TCP port, so the
     control socket is reachable at 127.0.0.1:<port>. Best-effort; warns clearly
     on failure and returns True only if the socket actually came up.
@@ -293,7 +316,7 @@ def launch_scrcpy_server(adb, port=27183, server_jar=None, version=None, max_siz
                   "         scrcpy version explicitly (e.g. \"5.2\").")
     # Log the server's stdout/stderr so a device-side crash is diagnosable.
     if log_path is None:
-        log_path = os.path.join(tempfile.gettempdir(), "hcr_scrcpy_server.log")
+        log_path = SCRCPY_LOG_PATH
     logf = open(log_path, "w", buffering=1)
     try:
         # Kill any scrcpy server left over from a previous run. Two servers cannot
@@ -315,7 +338,7 @@ def launch_scrcpy_server(adb, port=27183, server_jar=None, version=None, max_siz
         cmd = ["shell", "CLASSPATH=/data/local/tmp/scrcpy-server.jar", "app_process", "/",
                "com.genymobile.scrcpy.Server", str(version),
                "tunnel_forward=true", "video=false", "audio=false", "control=true",
-               "cleanup=false", f"max_size={max_size}"]
+               "keyboard=" + keyboard_mode, "cleanup=false", f"max_size={max_size}"]
         subprocess.Popen(adb._base() + cmd, stdout=logf, stderr=logf)
         print(f"[scrcpy] launching control server (scrcpy {version}) -> tcp:{port}\n"
               f"         [{server_jar}]\n         server log -> {log_path}")
@@ -333,11 +356,12 @@ def launch_scrcpy_server(adb, port=27183, server_jar=None, version=None, max_siz
         return True
     print(f"[scrcpy] WARNING: socket 127.0.0.1:{port} did not open within {poll:.0f}s.\n"
           f"         The server likely failed to start on the device. Server log:\n"
-          f"         {log_path}\n         Check 'adb devices' / 'adb logcat -s Scrcpy'.")
+          f"         --- {log_path} ---\n{_tail_log(log_path)}\n"
+          f"         Check 'adb devices' / 'adb logcat -s Scrcpy'.")
     return False
 
 
-def _connect_scrcpy(host, port, gas_kc, brake_kc, retries=10, delay=0.3):
+def _connect_scrcpy(host, port, gas_kc, brake_kc, retries=5, delay=0.2):
     last = None
     for _ in range(retries):
         try:
@@ -351,15 +375,22 @@ def _connect_scrcpy(host, port, gas_kc, brake_kc, retries=10, delay=0.3):
 class ResilientKeyboardController(KeyboardController):
     """Wraps a delegate controller and rebuilds it if the connection dies.
 
-    For the scrcpy backend this means: on a dropped socket, re-launch the scrcpy
-    server and reconnect; if that keeps failing, fall back to ADB key taps (which
-    can't hold a pedal). The delegate's `.alive` flag (set False on a socket error)
-    triggers a rebuild. The app never crashes on a dead socket.
+    Recovery order on a dead socket (the app never crashes, control stays as
+    stable as possible):
+      1. reconnect to the EXISTING scrcpy server (cheap, no restart),
+      2. if that keeps failing, re-launch the scrcpy server and reconnect,
+      3. if that also fails, fall back to ADB key taps (which can't hold a pedal).
+
+    Because step 1 reconnects instead of killing the server, a transient socket
+    drop no longer tears down the whole control path on every key release.
     """
 
-    def __init__(self, factory, gas_keycode, brake_keycode, cooldown=2.0):
+    def __init__(self, connect_fn, relaunch_fn, adb_fallback_fn, gas_keycode,
+                 brake_keycode, cooldown=2.0):
         super().__init__(gas_keycode, brake_keycode)
-        self._factory = factory
+        self._connect_fn = connect_fn
+        self._relaunch_fn = relaunch_fn
+        self._adb_fallback_fn = adb_fallback_fn
         self._cooldown = cooldown
         self._dead_since = 0.0
         self._ctrl = None
@@ -367,12 +398,22 @@ class ResilientKeyboardController(KeyboardController):
 
     def _rebuild(self):
         try:
-            self._ctrl = self._factory()
+            self._ctrl = self._connect_fn()
         except Exception:  # noqa: BLE001
             self._ctrl = None
         if self._ctrl is None:
-            print("[control] WARNING: control connection lost and could not be "
-                  "restored; keys may not reach the phone.")
+            try:
+                self._ctrl = self._relaunch_fn()
+            except Exception:  # noqa: BLE001
+                self._ctrl = None
+        if self._ctrl is None:
+            self._ctrl = self._adb_fallback_fn()
+            tail = _tail_log(SCRCPY_LOG_PATH)
+            msg = ("[control] WARNING: scrcpy control connection lost; falling back "
+                   "to ADB taps (no key holds).")
+            if tail.strip():
+                msg += f"\n[scrcpy] last server log:\n{tail}"
+            print(msg)
         else:
             print(f"[control] control connection ready ({type(self._ctrl).__name__}).")
         return self._ctrl
@@ -389,20 +430,22 @@ class ResilientKeyboardController(KeyboardController):
     def _down(self, keycode):
         ctrl = self._ensure()
         if ctrl is None:
-            return
+            return False
         try:
-            ctrl._down(keycode)
+            return ctrl._down(keycode)
         except OSError:
             ctrl.alive = False
+            return False
 
     def _up(self, keycode):
         ctrl = self._ensure()
         if ctrl is None:
-            return
+            return False
         try:
-            ctrl._up(keycode)
+            return ctrl._up(keycode)
         except OSError:
             ctrl.alive = False
+            return False
 
     def close(self):
         if self._ctrl is not None:
@@ -411,9 +454,10 @@ class ResilientKeyboardController(KeyboardController):
 
 def build_controller(cfg, adb, dry_run=False):
     """Create the right controller. The scrcpy backend returns a *resilient*
-    wrapper: if the control socket drops, it re-launches the scrcpy server and
-    reconnects, and only falls back to ADB taps (which can't hold a pedal) if
-    reconnection keeps failing. The app never crashes on a dead socket."""
+    wrapper: on a dropped socket it reconnects to the existing scrcpy server,
+    re-launches it only as a last resort, and only falls back to ADB taps (which
+    can't hold a pedal) if reconnection keeps failing. The app never crashes on
+    a dead socket."""
     c = cfg["control"]
     if dry_run or c.get("backend", "null") == "null":
         return NullController()
@@ -428,16 +472,28 @@ def build_controller(cfg, adb, dry_run=False):
         server_jar = c.get("scrcpy_server")
         version = c.get("scrcpy_version")
         launch = c.get("launch_scrcpy", True)
+        keyboard_mode = c.get("keyboard_mode", "sdk")
 
-        def factory():
-            # (Re)start the server only if we are configured to manage it.
-            if launch:
-                launch_scrcpy_server(adb, port, server_jar, version)
+        def connect_fn():
+            return _connect_scrcpy(host, port, gas_kc, brake_kc)
+
+        def relaunch_fn():
+            launch_scrcpy_server(adb, port, server_jar, version,
+                                 keyboard_mode=keyboard_mode)
             try:
                 return _connect_scrcpy(host, port, gas_kc, brake_kc)
             except OSError:
-                print("[control] scrcpy socket unavailable -> ADB taps (no holds).")
-                return AdbKeyboardController(adb, gas_kc, brake_kc)
+                return None
 
-        return ResilientKeyboardController(factory, gas_kc, brake_kc)
+        def adb_fallback_fn():
+            print("[control] scrcpy socket unavailable -> ADB taps (no holds).")
+            return AdbKeyboardController(adb, gas_kc, brake_kc)
+
+        # Bring the server up once now (if we manage it) so the first connect
+        # succeeds quickly instead of waiting for a relaunch.
+        if launch:
+            launch_scrcpy_server(adb, port, server_jar, version,
+                                 keyboard_mode=keyboard_mode)
+        return ResilientKeyboardController(connect_fn, relaunch_fn,
+                                           adb_fallback_fn, gas_kc, brake_kc)
     raise ValueError(f"unknown control backend: {backend}")
