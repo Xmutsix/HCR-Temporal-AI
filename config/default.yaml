@@ -2,8 +2,6 @@ runtime:
   device: auto
   image_width: 640
   image_height: 360
-  # S21 FE is 2400x1080 (2.22:1). 'letterbox' keeps the aspect ratio instead of
-  # stretching the frame, so the car is not distorted before the fovea sees it.
   image_resize: letterbox
   capture_fps_target: 30
   dry_run: true
@@ -13,65 +11,44 @@ vision:
   peripheral_size: [160, 90]
   medium_size: [320, 180]
   foveal_size: [192, 192]
-  feature_dim: 256
-  # Half-width of the fovea at scale 1.0, as a fraction of the frame width:
-  # 0.18 of 640 px -> a 230x230 px window; scale 2.0 zooms in to 115x115 px.
+  feature_dim: 512
   gaze_radius: 0.18
   gaze_min_scale: 1.0
   gaze_max_scale: 2.0
 
 temporal:
-  sequence_length: 16
-  hidden_dim: 256
-  layers: 4
+  sequence_length: 32
+  hidden_dim: 512
+  layers: 6
   heads: 8
   dropout: 0.1
 
 policy:
   action_dim: 2
   horizon: 12
-  diffusion_steps: 4
 
 control:
-  # How the agent (and your key presses) reach the phone.
-  #   scrcpy : real key-down/key-up over the scrcpy control socket (recommended;
-  #            supports holding both pedals at once, low latency)
-  #   adb    : taps via `input keyevent` (cannot hold; debug only)
-  #   null   : no input (dry-run)
   backend: scrcpy
-  listen: true            # start the PC keyboard listener (hotkeys + capture play)
-  # PC keys that map to each pedal. A list means "any of these". HCR2 uses both
-  # the arrow keys and WASD-style letters, so we accept both. NOTE: whichever PC
-  # key you press, the SAME Android keycode below is sent to the phone.
-  gas_key: [right, d]     # Right Arrow or D  -> gas
-  brake_key: [left, a]    # Left Arrow or A   -> brake
-  gas_keycode: 22         # Android KEYCODE_DPAD_RIGHT (Right Arrow). If your game
-                          # ignores this, try 32 (KEYCODE_D) instead.
-  brake_keycode: 21       # Android KEYCODE_DPAD_LEFT (Left Arrow). Try 29 (KEYCODE_A).
-  threshold: 0.5          # policy output above this => pedal held
-  # scrcpy transport
+  listen: true
+  gas_key: [right, d]
+  brake_key: [left, a]
+  gas_keycode: 22
+  brake_keycode: 21
+  threshold: 0.5
   scrcpy_host: 127.0.0.1
   scrcpy_port: 27183
-  launch_scrcpy: true     # auto-push+start the scrcpy control server via adb (recommended)
-  scrcpy_version: null    # null = auto-detect from `scrcpy --version`; set e.g. "2.4" if needed
-  scrcpy_server: null     # path to scrcpy-server binary; null = auto-detect
-  # Keyboard injection mode passed to the scrcpy server:
-  #   sdk  : inject Android key events via the InputManager (default; works for
-  #          most games that respond to DPAD). If your game ignores SDK-injected
-  #          keys, try "uhid" (simulates a real physical keyboard device on the
-  #          phone). NOTE: uhid mode needs a different client protocol, so this
-  #          flag only switches the server; if sdk keys don't reach the game,
-  #          report it and we'll add the uhid client path.
+  launch_scrcpy: true
+  scrcpy_version: null
+  scrcpy_server: null
   keyboard_mode: sdk
-  # hotkeys (pynput names). Toggle each mode on/off; F10 quits.
   hotkeys:
-    record: f5            # start/stop recording demos
-    train: f6             # start/stop training (saves weights on stop)
-    play: f9              # start/stop autonomous play
-    reset: f8             # forget the previous run
-    stop: f10             # stop the whole process
-  record: true            # save (frame, keystate) demos in RECORD mode
-  record_in_active: true  # also keep learning while the agent drives
+    record: f5
+    train: f6
+    play: f9
+    reset: f8
+    stop: f10
+  record: true
+  record_in_active: true
 
 dataset:
   dir: datasets/demos
@@ -84,10 +61,10 @@ learning:
   replay_capacity: 20000
   online_updates_enabled: false
   checkpoint_dir: checkpoints
-  # Path the trainer loads/saves. Defaults to <checkpoint_dir>/agent_bc.pt.
-  checkpoint: checkpoints/agent_bc.pt
+  checkpoint: checkpoints/agent_temporal_v2.pt
   batch_size: 1
-  lr: 0.001
+  lr: 0.0002
+  weight_decay: 0.0001
+  grad_clip: 1.0
   save_every_epochs: 1
-  # Cap demos loaded per training session (by recency) to bound RAM; null = all.
   max_demos: null
