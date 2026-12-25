@@ -325,7 +325,8 @@ class App:
                         continue
                     if res is None:
                         if self.video_stream is not None and n % 30 == 0:
-                            print(f"[record] decoded={self.video_stream.frames_decoded} "
+                            print(f"[record] fps={self.video_stream.current_fps:.1f} "
+                                  f"decoded={self.video_stream.frames_decoded} "
                                   f"dropped={self.video_stream.frames_dropped} "
                                   f"queued={self.video_stream.frames.qsize()}")
                     else:
