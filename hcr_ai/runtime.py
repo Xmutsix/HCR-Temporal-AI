@@ -104,7 +104,9 @@ class App:
         if ckpt and Path(ckpt).exists():
             self.agent.load_state_dict(torch.load(ckpt, map_location=device))
             print(f"[init] loaded weights <- {ckpt}")
-        self.agent.to(device)
+        # BatchNorm/Dropout must be in inference mode during live play.
+        # Trainer explicitly switches to train() and restores eval() on exit.
+        self.agent.to(device).eval()
         self.controller = build_controller(cfg, self.adb, dry)
 
         self.mode = Mode.IDLE
@@ -137,13 +139,19 @@ class App:
             p = plan_transition(self.mode, target, self.record_in_active)
             if p["save_recorder"]:
                 self._save_recorder()
-            if p["stop_training"]:
-                self._stop_training()
+            if p["stop_training"] and not self._stop_training():
+                # Do not enter PLAY while a previous training thread may still
+                # be updating the same model parameters.
+                print("[train] stop is still pending; mode transition cancelled.")
+                return
             if p["reset_agent"]:
                 self.agent.reset()
             if p["new_recorder"] and not self.no_record:
-                self.recorder = DemoRecorder(self.w, self.h,
-                                             self.cfg["control"].get("compress_jpeg", False))
+                # Compression belongs to the dataset config. Keeping frames as
+                # JPEG avoids multi-gigabyte RAM spikes during long recordings.
+                self.recorder = DemoRecorder(
+                    self.w, self.h,
+                    self.cfg["dataset"].get("compress_jpeg", True))
             else:
                 self.recorder = None
             if p["start_training"]:
@@ -161,8 +169,13 @@ class App:
     def _stop_training(self):
         self.train_stop.set()
         if self.train_thread is not None:
-            self.train_thread.join(timeout=30)
+            self.train_thread.join(timeout=60)
+            if self.train_thread.is_alive():
+                print("[train] WARNING: training did not stop within 60s; "
+                      "keeping the thread reference and refusing mode transition.")
+                return False
         self.train_thread = None
+        return True
 
     def _save_recorder(self):
         if self.recorder and len(self.recorder) > 0:

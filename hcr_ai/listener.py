@@ -48,6 +48,8 @@ class PcKeyListener:
         self._hotkeys = {name: resolve_key(key) for name, key in hotkeys.items()}
         self._rev = {key: name for name, key in self._hotkeys.items()}
         self._on_hotkey = on_hotkey
+        self._gas_down = set()
+        self._brake_down = set()
         self.gas = False
         self.brake = False
         self._listener = None
@@ -70,12 +72,16 @@ class PcKeyListener:
             self._on_hotkey(name)
             return
         if key in self._gas:
-            self.gas = True
-        elif key in self._brake:
-            self.brake = True
+            self._gas_down.add(key)
+            self.gas = bool(self._gas_down)
+        if key in self._brake:
+            self._brake_down.add(key)
+            self.brake = bool(self._brake_down)
 
     def _on_release(self, key):
         if key in self._gas:
-            self.gas = False
-        elif key in self._brake:
-            self.brake = False
+            self._gas_down.discard(key)
+            self.gas = bool(self._gas_down)
+        if key in self._brake:
+            self._brake_down.discard(key)
+            self.brake = bool(self._brake_down)

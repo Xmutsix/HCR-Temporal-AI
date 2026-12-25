@@ -108,12 +108,20 @@ controller, policy, and reasoner are randomly initialized until trained.
 Keep `dry_run: true` (or pass `--dry-run`) until you have trained weights and a
 real device connected.
 
-## Setup
-Use Python 3.10 or 3.11. Install Android platform-tools and enable USB debugging.
-Create a virtual environment, then install PyTorch using the official selector:
+## Setup (Windows, global Python)
+Use Python 3.10 or 3.11. The launcher uses the `python` executable found first in
+PATH. A virtual environment is optional; if you already have working global
+PyTorch/CUDA/OpenCV packages, do not reinstall them just to run this project.
+
+1. Install Android Platform Tools and enable USB debugging.
+2. Run `CHECK_ENV.bat` to verify Python, imports, CUDA, ADB and the phone.
+3. Run `START_HCR.bat` to start the application.
+
+Only install a missing dependency. The required packages are listed in
+`requirements.txt`; install PyTorch separately from the official selector:
 https://pytorch.org/get-started/locally/
-Choose a CUDA wheel compatible with your NVIDIA driver. Then run:
-`pip install -r requirements.txt`
+Choose a CUDA wheel compatible with your NVIDIA driver. Do not blindly run
+`pip install -r requirements.txt` over an already working CUDA installation.
 
 Check CUDA:
 `python -c "import torch; print(torch.cuda.is_available()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"`

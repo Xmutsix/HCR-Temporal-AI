@@ -75,7 +75,7 @@ control:
 
 dataset:
   dir: datasets/demos
-  compress_jpeg: false
+  compress_jpeg: true
 
 android:
   adb_timeout_sec: 5
@@ -86,7 +86,7 @@ learning:
   checkpoint_dir: checkpoints
   # Path the trainer loads/saves. Defaults to <checkpoint_dir>/agent_bc.pt.
   checkpoint: checkpoints/agent_bc.pt
-  batch_size: 8
+  batch_size: 1
   lr: 0.001
   save_every_epochs: 1
   # Cap demos loaded per training session (by recency) to bound RAM; null = all.
