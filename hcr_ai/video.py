@@ -319,7 +319,19 @@ class ScrcpyVideoStream:
                         "\n  ".join(self._recent_packets))
                     raise
                 for frame in decoded:
-                    image = frame.to_ndarray(format="bgr24")
+                    frame_format = getattr(getattr(frame, "format", None), "name", "unknown")
+                    frame_info = (
+                        f"width={frame.width}, height={frame.height}, "
+                        f"format={frame_format}, "
+                        f"planes={[(p.width, p.height, p.line_size, p.buffer_size) "
+                        f"for p in frame.planes]}")
+                    try:
+                        image = frame.to_ndarray(format="bgr24")
+                    except Exception:
+                        self._diag(
+                            "FRAME CONVERSION ERROR: " + frame_info + "\\n" +
+                            traceback.format_exc())
+                        raise
                     self.frames_decoded += 1
                     self._fps_window_count += 1
                     now = time.monotonic()
