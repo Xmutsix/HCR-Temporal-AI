@@ -1,13 +1,8 @@
-"""Behavioral-cloning training, shared by the hotkey trainer and train_bc.py.
+"""Memory-bounded behavioral-cloning trainer.
 
-No rewards, no environment model: we only have (frame, keystate) demos recorded
-in RECORD mode. The policy is trained to reproduce the human's key presses from a
-short history of frames. Understanding of the car's physics is expected to emerge
-from many varied demos, not from hand-coded rules.
-
-Runs on whatever device the agent is on (CUDA if available), so training is fast
-on the RTX 3060. The trainer loads the latest checkpoint before training and
-saves after every epoch, so stopping and restarting continues where it left off.
+Demo files are loaded one at a time. Clips are assembled only for the current
+mini-batch, and uint8 frames are converted to float on the target device. This
+avoids keeping every overlapping clip and every demo's float32 copy in RAM.
 """
 from __future__ import annotations
 
@@ -19,32 +14,6 @@ import torch
 from .dataset import iter_demo_paths, load_demo
 
 
-def build_clips(directory, sequence_length, horizon, max_demos=None):
-    """Slide a window of `sequence_length` frames over every demo; the target is
-    the keystate at the last frame, repeated across the policy horizon."""
-    paths = iter_demo_paths(directory)
-    if max_demos is not None:
-        paths = sorted(paths)[-int(max_demos):]
-    clips = []
-    for path in paths:
-        demo = load_demo(path)
-        # Keep the complete demo in uint8 on CPU. Converting every frame to
-        # float32 here multiplies dataset RAM usage by 4 before batching.
-        frames = demo["frames"]
-        if frames.dim() == 4:
-            frames = frames.permute(0, 3, 1, 2)          # (N,3,H,W)
-        keys = demo["keys"].float()                      # (N,2)
-        n = frames.shape[0]
-        if n < sequence_length:
-            continue
-        for s in range(0, n - sequence_length + 1):
-            clip = frames[s:s + sequence_length]
-            target = keys[s + sequence_length - 1]
-            plan = target.unsqueeze(0).expand(horizon, -1).clone()  # (horizon,2)
-            clips.append((clip, plan))
-    return clips
-
-
 class BehavioralCloningTrainer:
     def __init__(self, agent, cfg, device):
         self.agent = agent
@@ -52,63 +21,106 @@ class BehavioralCloningTrainer:
         self.device = device
         learn = cfg["learning"]
         self.dataset_dir = cfg["dataset"]["dir"]
-        self.seq = cfg["temporal"]["sequence_length"]
-        self.horizon = cfg["policy"]["horizon"]
-        self.batch = int(learn.get("batch_size", 8))
+        self.seq = int(cfg["temporal"]["sequence_length"])
+        self.horizon = int(cfg["policy"]["horizon"])
+        self.batch = max(1, int(learn.get("batch_size", 1)))
         self.lr = float(learn.get("lr", 1e-3))
-        self.save_every = int(learn.get("save_every_epochs", 1))
+        self.save_every = max(1, int(learn.get("save_every_epochs", 1)))
         self.max_demos = learn.get("max_demos", None)
         self.checkpoint = learn.get("checkpoint") or os.path.join(
             learn.get("checkpoint_dir", "checkpoints"), "agent_bc.pt")
 
         if os.path.exists(self.checkpoint):
-            agent.load_state_dict(torch.load(self.checkpoint, map_location=device))
+            state = torch.load(self.checkpoint, map_location=device, weights_only=False)
+            agent.load_state_dict(state)
             print(f"[train] loaded weights <- {self.checkpoint}")
         agent.to(device).train()
-        # Exclude the world model: it has no training objective yet (see test_agent).
+        # Exclude the world model: it has no training objective yet.
         self.params = [p for n, p in agent.named_parameters()
                        if not n.startswith("world_model")]
         self.opt = torch.optim.AdamW(self.params, lr=self.lr)
 
+    def _paths(self):
+        paths = list(iter_demo_paths(self.dataset_dir))
+        if self.max_demos is not None:
+            paths = paths[-max(0, int(self.max_demos)):]
+        return paths
+
     def run(self, stop_event: threading.Event, max_epochs=None):
-        clips = build_clips(self.dataset_dir, self.seq, self.horizon, self.max_demos)
-        if not clips:
-            print("[train] no demos found; nothing to train. Stopping.")
+        paths = self._paths()
+        if not paths:
+            print("[train] no demo files found; nothing to train.")
             self.save()
             self.agent.eval()
             return
-        print(f"[train] {len(clips)} clips loaded; training on {self.device}")
+
+        print(f"[train] {len(paths)} demo files found; training on {self.device}")
         epoch = 0
         while not stop_event.is_set():
             self.agent.train()
-            order = torch.randperm(len(clips))
-            total, cnt = 0.0, 0
-            for i in range(0, len(order), self.batch):
-                idx = order[i:i + self.batch]
+            total, count = 0.0, 0
+            # Shuffle file order each epoch, but hold only one decoded demo in RAM.
+            file_order = torch.randperm(len(paths)).tolist()
+            for file_index in file_order:
                 if stop_event.is_set():
                     break
-                frames = torch.stack([clips[j][0] for j in idx]).to(
-                    self.device, non_blocking=True).float().div_(255.0)
-                plans = torch.stack([clips[j][1] for j in idx]).to(
-                    self.device, non_blocking=True)
-                latent, _ = self.agent(frames)
-                loss = self.agent.policy.loss(latent, plans)
-                self.opt.zero_grad(set_to_none=True)
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(self.params, 1.0)
-                self.opt.step()
-                total += loss.item() * len(idx)
-                cnt += len(idx)
-            if stop_event.is_set():
-                break
+                demo = load_demo(paths[file_index])
+                frames = demo["frames"]
+                if frames.ndim == 4:
+                    frames = frames.permute(0, 3, 1, 2).contiguous()
+                keys = demo["keys"].float()
+                n = int(frames.shape[0])
+                clip_count = n - self.seq + 1
+                if clip_count <= 0:
+                    print(f"[train] skipped short demo: {paths[file_index]}")
+                    del demo, frames, keys
+                    continue
+
+                starts = torch.randperm(clip_count).tolist()
+                for offset in range(0, clip_count, self.batch):
+                    if stop_event.is_set():
+                        break
+                    batch_starts = starts[offset:offset + self.batch]
+                    batch_frames = torch.stack(
+                        [frames[start:start + self.seq] for start in batch_starts]
+                    ).to(self.device, non_blocking=True).float().div_(255.0)
+                    batch_plans = torch.stack([
+                        keys[start + self.seq - 1].unsqueeze(0).expand(self.horizon, -1)
+                        for start in batch_starts
+                    ]).to(self.device, non_blocking=True)
+
+                    latent, _ = self.agent(batch_frames)
+                    loss = self.agent.policy.loss(latent, batch_plans)
+                    self.opt.zero_grad(set_to_none=True)
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(self.params, 1.0)
+                    self.opt.step()
+                    batch_size = len(batch_starts)
+                    total += loss.item() * batch_size
+                    count += batch_size
+                    del batch_frames, batch_plans, latent, loss
+
+                del demo, frames, keys
+                if stop_event.is_set():
+                    break
+
+            if count == 0:
+                if stop_event.is_set():
+                    break
+                print("[train] no usable demos: each file must contain at least "
+                      f"{self.seq} frames. Stopping.")
+                self.save()
+                self.agent.eval()
+                return
+
             epoch += 1
-            print(f"[train] epoch {epoch} loss {total / max(cnt, 1):.4f}")
+            print(f"[train] epoch {epoch} loss {total / count:.4f}")
             if epoch % self.save_every == 0:
                 self.save()
-            if max_epochs and epoch >= max_epochs:
+            if max_epochs is not None and epoch >= max_epochs:
                 break
+
         self.save()
-        # The same agent instance returns to inference after training stops.
         self.agent.eval()
 
     def save(self):
