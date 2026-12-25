@@ -178,3 +178,10 @@ Online updates are intentionally disabled by default.
    consequences (currently untrained).
 4. Validate episode boundaries and add gated online adaptation.
 5. Profile end-to-end latency and memory before scaling.
+
+
+### scrcpy 4.1 protocol note
+For scrcpy 4.x, send_stream_meta=true disables stream metadata; this project
+explicitly uses send_stream_meta=false, reads the 4-byte codec id, then parses
+the initial 12-byte SESSION packet for the actual video dimensions. The
+configured video bitrate is 10 Mbps by default.
