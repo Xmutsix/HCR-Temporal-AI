@@ -103,7 +103,7 @@ class App:
             self.adb.check()
         self.agent = HCRTemporalAgent(cfg)
         ckpt = cfg["learning"].get("checkpoint")
-        if ckpt and (Path(ckpt).exists() or Path(str(ckpt) + ".bak").exists()):
+        if ckpt and (Path(ckpt).exists() or Path(str(ckpt) + ".tmp").exists() or Path(str(ckpt) + ".bak").exists()):
             payload, loaded_path, load_error = load_checkpoint(ckpt, map_location=device)
             if payload is not None:
                 # New checkpoints also contain optimizer/resume metadata; runtime only
