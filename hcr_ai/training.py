@@ -14,6 +14,30 @@ import torch
 from .dataset import iter_demo_paths, load_demo
 
 
+def build_clips(directory, sequence_length, horizon, max_demos=None):
+    """Compatibility helper for small tests/tools.
+
+    The production trainer below does not use this function: it streams one demo
+    file at a time to keep memory bounded. This helper is intentionally simple.
+    """
+    paths = list(iter_demo_paths(directory))
+    if max_demos is not None:
+        limit = max(0, int(max_demos))
+        paths = paths[-limit:] if limit else []
+    clips = []
+    for path in paths:
+        demo = load_demo(path)
+        frames = demo["frames"]
+        if frames.ndim == 4:
+            frames = frames.permute(0, 3, 1, 2)
+        keys = demo["keys"].float()
+        for start in range(max(0, int(frames.shape[0]) - sequence_length + 1)):
+            plan = keys[start + sequence_length - 1].unsqueeze(0).expand(
+                horizon, -1).clone()
+            clips.append((frames[start:start + sequence_length], plan))
+    return clips
+
+
 class BehavioralCloningTrainer:
     def __init__(self, agent, cfg, device):
         self.agent = agent
