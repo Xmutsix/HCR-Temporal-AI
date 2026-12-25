@@ -30,6 +30,7 @@ from .control import build_controller, KeyState, actions_to_keystate
 from .dataset import DemoRecorder
 from . import listener as listener_mod
 from .training import BehavioralCloningTrainer
+from .video import ScrcpyVideoStream
 
 
 class Mode(Enum):
@@ -110,10 +111,21 @@ class App:
         parameter_count = self.agent.parameter_count()
         print(f"[model] HCR Temporal v2: {parameter_count / 1_000_000:.2f}M parameters")
         self.controller = build_controller(cfg, self.adb, dry)
+        self.video_stream = None
+        cap = cfg.get("capture", {})
+        if not dry and cap.get("backend", "scrcpy") == "scrcpy":
+            self.video_stream = ScrcpyVideoStream(
+                self.adb, server_jar=ctl.get("scrcpy_server"),
+                version=ctl.get("scrcpy_version"), port=cap.get("video_port", 27184),
+                max_size=cap.get("max_size", 1280), max_fps=cap.get("max_fps", 30),
+                bit_rate=cap.get("video_bit_rate", 8000000),
+                queue_size=cap.get("queue_size", 180))
+            self.video_stream.start()
 
         self.mode = Mode.IDLE
         self.recorder = None
         self.lock = threading.Lock()
+        self.recorder_lock = threading.Lock()
         self.train_stop = threading.Event()
         self.train_thread = None
         self.stop_event = threading.Event()
@@ -180,13 +192,14 @@ class App:
         return True
 
     def _save_recorder(self):
-        if self.recorder and len(self.recorder) > 0:
-            Path(self.dataset_dir).mkdir(parents=True, exist_ok=True)
-            stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-            kind = "human" if self.mode == Mode.RECORD else "agent"
-            path = self.recorder.save(f"{self.dataset_dir}/{kind}_{stamp}.pt")
-            print(f"[record] saved {len(self.recorder)} frames -> {path}")
-        self.recorder = None
+        with self.recorder_lock:
+            recorder, self.recorder = self.recorder, None
+            if recorder and len(recorder) > 0:
+                Path(self.dataset_dir).mkdir(parents=True, exist_ok=True)
+                stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+                kind = "human" if self.mode == Mode.RECORD else "agent"
+                path = recorder.save(f"{self.dataset_dir}/{kind}_{stamp}.pt")
+                print(f"[record] saved {len(recorder)} frames -> {path}")
 
     # -- input / listener ---------------------------------------------------
     def start_listener(self):
@@ -214,7 +227,17 @@ class App:
 
     # -- capture loop -------------------------------------------------------
     def step(self):
-        frame = self.adb.screenshot()
+        packets = []
+        if self.video_stream is not None:
+            if self.mode == Mode.RECORD:
+                packets = self.video_stream.read_all(timeout=2.0)
+                packet = packets[-1]
+            else:
+                packet = self.video_stream.read_latest(timeout=2.0)
+                packets = [packet]
+            frame = packet.image_bgr
+        else:
+            frame = self.adb.screenshot()
         x = preprocess(frame, self.w, self.h, self.resize_mode, self.device)
         with torch.inference_mode():
             result = self.agent.act(x)
@@ -228,7 +251,20 @@ class App:
         else:  # RECORD (and any future human-driven capture mode)
             state = KeyState(self.listener.gas, self.listener.brake) if self.listener else KeyState()
         if self.recorder is not None:
-            self.recorder.add(tensor_to_rgb_uint8(x), state.tuple())
+            with self.recorder_lock:
+                if self.recorder is not None:
+                    if self.video_stream is not None and self.mode == Mode.RECORD:
+                        for item in packets:
+                            rgb = cv2.cvtColor(item.image_bgr, cv2.COLOR_BGR2RGB)
+                            resized = preprocess(item.image_bgr, self.w, self.h,
+                                                 self.resize_mode, torch.device("cpu"))
+                            image = tensor_to_rgb_uint8(resized)
+                            keys = (self.listener.state_at(item.received_ns)
+                                    if self.listener and hasattr(self.listener, "state_at")
+                                    else state.tuple())
+                            self.recorder.add(image, keys)
+                    else:
+                        self.recorder.add(tensor_to_rgb_uint8(x), state.tuple())
         return result, state
 
     def _control_pump(self):
@@ -302,6 +338,8 @@ class App:
             self.stop_event.set()  # stop the control pump too
             if self._control_thread is not None:
                 self._control_thread.join(timeout=5)
+            if self.video_stream is not None:
+                self.video_stream.close()
             self.controller.close()
             if self.listener is not None:
                 self.listener.stop()
