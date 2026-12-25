@@ -43,7 +43,8 @@ class BehavioralCloningTrainer:
     def _paths(self):
         paths = list(iter_demo_paths(self.dataset_dir))
         if self.max_demos is not None:
-            paths = paths[-max(0, int(self.max_demos)):]
+            limit = max(0, int(self.max_demos))
+            paths = paths[-limit:] if limit else []
         return paths
 
     def run(self, stop_event: threading.Event, max_epochs=None):
