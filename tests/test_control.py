@@ -400,6 +400,7 @@ def test_controller_retries_failed_key_transitions():
     assert ctrl._prev.gas is False
     assert ctrl.apply(KeyState(gas=True)) is True
     assert ctrl._prev.gas is True
+    ctrl.fail = True
     assert ctrl.apply(KeyState(gas=False)) is False
     assert ctrl._prev.gas is True
     assert ctrl.apply(KeyState(gas=False)) is True
