@@ -151,7 +151,7 @@ class ScrcpyVideoStream:
                 "PyAV is required for persistent scrcpy video decoding. "
                 "Install only this package: python -m pip install av") from exc
         self._decoder = av.CodecContext.create("h264", "r")
-        self.sock.settimeout(1.0)
+        self.sock.settimeout(None)
         self.thread = threading.Thread(target=self._reader, name="scrcpy-video", daemon=True)
         self.thread.start()
         print(f"[video] scrcpy H.264 stream {self.width}x{self.height} "
@@ -166,10 +166,7 @@ class ScrcpyVideoStream:
         import av
         try:
             while not self.stop_event.is_set():
-                try:
-                    header = recv_exact(self.sock, 12)
-                except socket.timeout:
-                    continue
+                header = recv_exact(self.sock, 12)
                 is_session, pts_flags, size = parse_packet_header(header)
                 if is_session:
                     self.width, self.height = struct.unpack(">II", header[4:12])
