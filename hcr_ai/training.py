@@ -268,8 +268,10 @@ class BehavioralCloningTrainer:
                                 self.agent.parameters(), self.grad_clip)
                             self.opt.step()
 
-                        step_seconds = time.perf_counter() - step_started
+                        # .item() synchronizes the CUDA stream, so take the
+                        # wall-clock measurement after it to report real step time.
                         loss_value = float(loss.detach().item())
+                        step_seconds = time.perf_counter() - step_started
                         self.global_step += 1
                         total_loss += loss_value
                         batches += 1
