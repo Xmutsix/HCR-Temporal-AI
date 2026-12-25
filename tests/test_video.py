@@ -6,7 +6,7 @@ from hcr_ai.video import parse_packet_header, parse_session_packet, MAX_PACKET_S
 
 def test_parse_h264_media_packet_header():
     pts = 1234567
-    flags = (1 << 62) | pts
+    flags = (1 << 61) | pts
     is_session, actual_flags, size = parse_packet_header(struct.pack(">QI", flags, 4096))
     assert not is_session and actual_flags == flags and size == 4096
 
@@ -56,3 +56,12 @@ def test_parse_scrcpy_41_session_packet_dimensions():
 def test_reject_session_packet_without_flag():
     with pytest.raises(ValueError):
         parse_session_packet(struct.pack(">III", 1280, 720, 0))
+
+
+def test_scrcpy_pts_flag_layout_masks_keyframe_bit():
+    pts = 987654
+    flags = (1 << 61) | pts
+    is_session, actual_flags, size = parse_packet_header(struct.pack(">QI", flags, 1024))
+    assert not is_session
+    assert actual_flags == flags
+    assert size == 1024
