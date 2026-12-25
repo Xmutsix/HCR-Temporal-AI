@@ -87,7 +87,31 @@ play. You can also force a backend: `python main.py --backend adb`.
 
 The `temporal-transformer-v2` branch introduces a roughly 20M-parameter visual-temporal agent: 512-dimensional visual features, a 6-layer / 8-head Transformer with 32-frame memory, and a deterministic head that predicts the next 12 gas/brake actions. Training targets are aligned to future frames rather than repeating the last observed action. Its checkpoint is `checkpoints/agent_temporal_v2.pt`; older checkpoints are incompatible.
 
-This architecture is experimental and has not yet been validated on the user's Windows/Android setup. A persistent scrcpy video stream is still required: the current per-frame ADB screenshot path is slow and limits the temporal quality and reaction speed.
+This architecture is experimental and has not yet been validated on the user's Windows/Android setup. See the continuous capture section below for the dedicated scrcpy video-stream implementation on the `realtime-scrcpy-stream` branch.
+
+## Continuous video capture (realtime-scrcpy-stream branch)
+
+The `realtime-scrcpy-stream` development branch adds a persistent H.264 stream
+from scrcpy instead of calling `adb exec-out screencap -p` for every observation.
+The existing control-only scrcpy session remains on TCP 27183; video uses a
+separate SCID/session on TCP 27184. The stream is decoded continuously with PyAV.
+
+- RECORD drains decoded video frames and labels each frame using the most recent
+  keyboard state timestamped at or before that frame's receive timestamp.
+- RECORD does not run neural inference on every frame, so GPU inference cannot
+  throttle human demonstration capture.
+- PLAY consumes the newest available frame and discards stale queued frames to
+  minimize decision latency.
+- Defaults are 1280 max capture dimension and up to 30 FPS. Actual FPS and dropped
+  frames are logged; 30 FPS is a target, not a guarantee.
+- This is not zero-latency: encoding, USB transfer, decoding, preprocessing and
+  model inference all contribute delay. Measure end-to-end latency on the phone.
+- PyAV is required: if absent, install only it with `python -m pip install av`.
+  `CHECK_ENV.bat` checks this dependency.
+
+Do not start a second scrcpy window. HCR starts its own isolated video and control
+server sessions. If the video session fails, the app reports the error rather
+than silently pretending screenshot capture is realtime.
 
 ## Learning by observation (no rewards)
 We learn by **behavioral cloning**: train the policy to reproduce the human's key
