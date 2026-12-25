@@ -44,6 +44,19 @@ def recv_exact(sock: socket.socket, size: int) -> bytes:
     return bytes(chunks)
 
 
+def parse_session_packet(header: bytes):
+    """Return (width, height) from a 4.1+ 12-byte session metadata packet."""
+    if len(header) != 12:
+        raise ValueError("scrcpy session header must be 12 bytes")
+    flag_and_width, height = struct.unpack(">II", header[:8])
+    if not (flag_and_width & 0x80000000):
+        raise ValueError("scrcpy session packet flag is missing")
+    width = flag_and_width & 0x7FFFFFFF
+    if not width or not height:
+        raise ValueError(f"invalid scrcpy session dimensions: {width}x{height}")
+    return width, height
+
+
 def parse_packet_header(header: bytes):
     """Return (is_session, flags_pts, payload_size) for a 12-byte scrcpy header."""
     if len(header) != 12:
@@ -119,9 +132,10 @@ class ScrcpyVideoStream:
             f"max_size={self.max_size}", f"max_fps={self.max_fps}",
             f"video_bit_rate={self.bit_rate}", "send_frame_meta=true",
             "send_device_meta=true",
-            # scrcpy 4.0+ renamed send_codec_meta to send_stream_meta.
-            ("send_stream_meta=true" if tuple(int(x) for x in version.split(".")[:2]) >= (4, 0)
-             else "send_codec_meta=true"),
+            # In scrcpy 4.x, send_stream_meta=true DISABLES codec/session
+            # metadata. We need it enabled, so explicitly pass false.
+            ("send_stream_meta=false" if tuple(int(x) for x in version.split(".")[:2]) >= (4, 0)
+             else "send_codec_meta=false"),
         ]
         self.process = subprocess.Popen(
             self.adb._base() + args, stdout=self.log_file, stderr=self.log_file)
@@ -142,7 +156,15 @@ class ScrcpyVideoStream:
                     raise RuntimeError(
                         f"unexpected scrcpy forward handshake byte: {dummy!r}")
                 recv_exact(candidate, 64)
-                codec, width, height = struct.unpack(">III", recv_exact(candidate, 12))
+                if tuple(int(x) for x in version.split(".")[:2]) >= (4, 0):
+                    # scrcpy 4.x sends only the codec id here. The initial
+                    # resolution is a SESSION packet in the framed video stream.
+                    codec = struct.unpack(">I", recv_exact(candidate, 4))[0]
+                    session_header = recv_exact(candidate, 12)
+                    width, height = parse_session_packet(session_header)
+                else:
+                    # Older protocol: codec id + width + height in one 12-byte block.
+                    codec, width, height = struct.unpack(">III", recv_exact(candidate, 12))
                 if codec != H264_CODEC_ID:
                     raise RuntimeError(
                         f"scrcpy video codec 0x{codec:08x} is not H.264")
@@ -198,7 +220,7 @@ class ScrcpyVideoStream:
                 header = recv_exact(self.sock, 12)
                 is_session, pts_flags, size = parse_packet_header(header)
                 if is_session:
-                    self.width, self.height = struct.unpack(">II", header[4:12])
+                    self.width, self.height = parse_session_packet(header)
                     continue
                 payload = recv_exact(self.sock, size)
                 is_config = bool(pts_flags & (1 << 63))
