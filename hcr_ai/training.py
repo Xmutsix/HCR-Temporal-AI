@@ -92,7 +92,9 @@ class BehavioralCloningTrainer:
                 demo = load_demo(paths[file_index])
                 frames = demo["frames"]
                 if frames.ndim == 4:
-                    frames = frames.permute(0, 3, 1, 2).contiguous()
+                    # Keep this as a view; making the entire demo contiguous here
+                    # would duplicate its full decoded frame storage in RAM.
+                    frames = frames.permute(0, 3, 1, 2)
                 keys = demo["keys"].float()
                 n = int(frames.shape[0])
                 clip_count = n - self.seq + 1
