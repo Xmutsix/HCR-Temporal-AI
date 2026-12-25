@@ -129,6 +129,9 @@ class BehavioralCloningTrainer:
                 self._log("OPTIMIZER STATE RESTORED")
             except Exception as exc:
                 self._log(f"OPTIMIZER RESTORE WARNING {type(exc).__name__}: {exc}")
+        if self.resume_payload and self.scaler.is_enabled() and self.resume_payload.get("scaler_state"):
+            self.scaler.load_state_dict(self.resume_payload["scaler_state"])
+            self._log("AMP SCALER STATE RESTORED")
         self._log(f"OPTIMIZER READY seconds={time.perf_counter() - started:.3f}")
         self.pos_weight = None
 
@@ -436,6 +439,7 @@ class BehavioralCloningTrainer:
             "format_version": 2,
             "model_state": self.agent.state_dict(),
             "optimizer_state": self.opt.state_dict(),
+            "scaler_state": self.scaler.state_dict(),
             "global_step": self.global_step,
         }
         torch.save(payload, temporary)
