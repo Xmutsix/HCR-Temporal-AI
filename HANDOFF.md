@@ -331,13 +331,16 @@ size 0. The cause was treating the 4.1 session metadata as the legacy 12-byte
 (codec + width + height) stream metadata. In scrcpy 4.x, the video stream sends
 a 4-byte codec id followed by a 12-byte SESSION packet; its first 32-bit word
 contains the session flag in bit 31 and width in the lower 31 bits, followed by
-height and an extra field. Also, send_stream_meta=true disables that metadata,
-so the launch argument must be send_stream_meta=false. The parser now reads
+height and an extra field. The launch argument must be send_stream_meta=true: this option enables the
+codec/session metadata. Passing false disables it, so the client then mistakes
+the beginning of the framed video stream for a session packet. The parser reads
 the codec id and initial session packet separately and uses the same session
 parser for subsequent resolution changes. Default bitrate changed from 8 to
 10 Mbps. Added protocol tests for session dimensions and missing session flag.
-Still requires python -m pytest -q and a real Samsung SM-G990B / scrcpy 4.1 run;
-do not claim device validation until the user supplies the new log.
+The user's next run with send_stream_meta=false failed the session-flag check;
+the argument was corrected back to true. Still requires python -m pytest -q and
+a real Samsung SM-G990B / scrcpy 4.1 run; do not claim device validation until
+the user supplies the new log.
 
 
 ## Follow-up correction: scrcpy session packet byte offsets
