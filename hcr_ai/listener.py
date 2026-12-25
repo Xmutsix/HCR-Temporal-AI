@@ -10,6 +10,10 @@ machine (e.g. CI / the sandbox) where no display is available.
 """
 from __future__ import annotations
 
+import threading
+import time
+from collections import deque
+
 _SPECIAL = {
     "right": "Key.right", "left": "Key.left", "up": "Key.up", "down": "Key.down",
     "space": "Key.space", "enter": "Key.enter", "shift": "Key.shift",
@@ -53,6 +57,8 @@ class PcKeyListener:
         self.gas = False
         self.brake = False
         self._listener = None
+        self._state_lock = threading.Lock()
+        self._state_history = deque([(time.monotonic_ns(), False, False)], maxlen=8192)
 
     def start(self):
         from pynput.keyboard import Listener
@@ -64,24 +70,54 @@ class PcKeyListener:
             self._listener.stop()
 
     def state(self):
-        return (self.gas, self.brake)
+        with self._state_lock:
+            return (self.gas, self.brake)
+
+    def state_at(self, timestamp_ns):
+        """Return the last pedal state at or before a captured frame timestamp."""
+        with self._state_lock:
+            for stamp, gas, brake in reversed(self._state_history):
+                if stamp <= timestamp_ns:
+                    return (gas, brake)
+            if self._state_history:
+                _, gas, brake = self._state_history[0]
+                return (gas, brake)
+            return (False, False)
+
+    def _record_state(self):
+        with self._state_lock:
+            self._state_history.append((time.monotonic_ns(), bool(self.gas), bool(self.brake)))
 
     def _on_press(self, key):
         name = self._rev.get(key)
         if name is not None:
             self._on_hotkey(name)
             return
+        changed = False
         if key in self._gas:
+            before = self.gas
             self._gas_down.add(key)
             self.gas = bool(self._gas_down)
+            changed |= before != self.gas
         if key in self._brake:
+            before = self.brake
             self._brake_down.add(key)
             self.brake = bool(self._brake_down)
+            changed |= before != self.brake
+        if changed:
+            self._record_state()
 
     def _on_release(self, key):
+        changed = False
         if key in self._gas:
+            before = self.gas
             self._gas_down.discard(key)
             self.gas = bool(self._gas_down)
+            changed |= before != self.gas
         if key in self._brake:
+            before = self.brake
             self._brake_down.discard(key)
             self.brake = bool(self._brake_down)
+            changed |= before != self.brake
+        if changed:
+            self._record_state()
