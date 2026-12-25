@@ -135,7 +135,7 @@ class ScrcpyVideoStream:
             # In scrcpy 4.x, send_stream_meta=true DISABLES codec/session
             # metadata. We need it enabled, so explicitly pass false.
             ("send_stream_meta=false" if tuple(int(x) for x in version.split(".")[:2]) >= (4, 0)
-             else "send_codec_meta=false"),
+             else "send_codec_meta=true"),
         ]
         self.process = subprocess.Popen(
             self.adb._base() + args, stdout=self.log_file, stderr=self.log_file)
@@ -223,8 +223,9 @@ class ScrcpyVideoStream:
                     self.width, self.height = parse_session_packet(header)
                     continue
                 payload = recv_exact(self.sock, size)
-                is_config = bool(pts_flags & (1 << 63))
-                pts_us = pts_flags & ((1 << 62) - 1)
+                # scrcpy frame flags: bit 62=config, bit 61=key frame; low 61 bits=PTS.
+                is_config = bool(pts_flags & (1 << 62))
+                pts_us = pts_flags & ((1 << 61) - 1)
                 packet = av.Packet(payload)
                 packet.pts = None if is_config else pts_us
                 packet.dts = packet.pts
