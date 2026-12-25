@@ -118,38 +118,61 @@ class ScrcpyVideoStream:
             "cleanup=false", f"scid={self._scid_hex()}",
             f"max_size={self.max_size}", f"max_fps={self.max_fps}",
             f"video_bit_rate={self.bit_rate}", "send_frame_meta=true",
-            "send_device_meta=true", "send_codec_meta=true",
+            "send_device_meta=true",
+            # scrcpy 4.0+ renamed send_codec_meta to send_stream_meta.
+            ("send_stream_meta=true" if tuple(int(x) for x in version.split(".")[:2]) >= (4, 0)
+             else "send_codec_meta=true"),
         ]
         self.process = subprocess.Popen(
             self.adb._base() + args, stdout=self.log_file, stderr=self.log_file)
-        # Give app_process time to bind the remote abstract socket before the
-        # local adb-forward listener accepts the first TCP connection.
-        time.sleep(0.7)
+        # With adb forward, the local TCP listener may accept before the remote
+        # Android abstract socket is ready. Therefore a successful TCP connect is
+        # not enough: retry the complete scrcpy handshake until metadata arrives.
         deadline = time.monotonic() + 15
         last = None
         while time.monotonic() < deadline:
+            candidate = None
             try:
-                self.sock = socket.create_connection((self.host, self.port), timeout=1)
+                candidate = socket.create_connection((self.host, self.port), timeout=1.0)
+                candidate.settimeout(1.5)
+                # First socket in forward mode: dummy byte, 64-byte device name,
+                # then stream metadata (codec id + initial width + height).
+                dummy = recv_exact(candidate, 1)
+                if dummy != b"\\x00":
+                    raise RuntimeError(
+                        f"unexpected scrcpy forward handshake byte: {dummy!r}")
+                recv_exact(candidate, 64)
+                codec, width, height = struct.unpack(">III", recv_exact(candidate, 12))
+                if codec != H264_CODEC_ID:
+                    raise RuntimeError(
+                        f"scrcpy video codec 0x{codec:08x} is not H.264")
+                if not width or not height:
+                    raise RuntimeError("scrcpy returned invalid video dimensions")
+                self.sock = candidate
+                self.codec_id, self.width, self.height = codec, width, height
                 break
-            except OSError as exc:
+            except (OSError, ConnectionError, RuntimeError, struct.error) as exc:
                 last = exc
-                time.sleep(0.1)
+                if candidate is not None:
+                    try:
+                        candidate.close()
+                    except OSError:
+                        pass
+                if self.process is not None and self.process.poll() is not None:
+                    break
+                time.sleep(0.15)
         if self.sock is None:
-            raise TimeoutError(f"scrcpy video socket did not start: {last}")
-        self.sock.settimeout(2.0)
-        # Forward tunnel's first socket begins with a dummy byte, then 64-byte
-        # device metadata and 12-byte codec metadata (scrcpy >= 2.0).
-        dummy = recv_exact(self.sock, 1)
-        if dummy != b"\\x00":
-            raise RuntimeError(f"unexpected scrcpy forward handshake byte: {dummy!r}")
-        recv_exact(self.sock, 64)  # fixed-size, NUL-padded device name
-        codec, self.width, self.height = struct.unpack(">III", recv_exact(self.sock, 12))
-        self.codec_id = codec
-        if codec != H264_CODEC_ID:
-            raise RuntimeError(
-                f"scrcpy video codec 0x{codec:08x} is not H.264; configure scrcpy H.264")
-        if not self.width or not self.height:
-            raise RuntimeError("scrcpy returned invalid video dimensions")
+            try:
+                with open(self.log_path, "r", errors="replace") as log:
+                    server_log = "".join(log.readlines()[-40:])
+            except OSError:
+                server_log = "(server log unavailable)"
+            exit_code = self.process.poll() if self.process is not None else "unknown"
+            raise ConnectionError(
+                f"scrcpy video handshake failed after 15s: {last}\\n"
+                f"Server process exit code: {exit_code}\\n"
+                f"Server log:\\n{server_log}")
+        self.sock.settimeout(None)
         try:
             import av
         except ImportError as exc:
