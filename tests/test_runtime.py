@@ -3,7 +3,7 @@ import numpy as np
 import torch
 
 from hcr_ai.runtime import Mode, plan_transition, App
-from hcr_ai.training import build_clips
+from hcr_ai.training import build_clips, BehavioralCloningTrainer
 from hcr_ai.dataset import DemoRecorder
 
 
@@ -104,3 +104,38 @@ def test_control_pump_applies_keys_without_capture():
     finally:
         app.stop_event.set()
         thread.join(timeout=2)
+
+
+def test_training_checkpoint_resumes_model_optimizer_and_step(tmp_path):
+    import torch.nn as nn
+
+    checkpoint = tmp_path / "resume.pt"
+    cfg = {
+        "learning": {
+            "checkpoint": str(checkpoint),
+            "log_file": str(tmp_path / "training.log"),
+            "batch_size": 1,
+            "lr": 1e-3,
+        },
+        "dataset": {"dir": str(tmp_path)},
+        "temporal": {"sequence_length": 4},
+        "policy": {"horizon": 2},
+    }
+    torch.manual_seed(7)
+    first = nn.Linear(1, 1)
+    trainer = BehavioralCloningTrainer(first, cfg, torch.device("cpu"))
+    first(torch.ones(1, 1)).sum().backward()
+    trainer.opt.step()
+    trainer.global_step = 9
+    expected = first.weight.detach().clone()
+    trainer.save()
+    trainer.logger.close()
+
+    resumed = nn.Linear(1, 1)
+    trainer2 = BehavioralCloningTrainer(resumed, cfg, torch.device("cpu"))
+    try:
+        assert trainer2.global_step == 9
+        assert torch.equal(resumed.weight.detach(), expected)
+        assert trainer2.opt.state_dict()["state"]
+    finally:
+        trainer2.logger.close()
