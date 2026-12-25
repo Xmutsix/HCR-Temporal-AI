@@ -85,17 +85,21 @@ class KeyboardController(ABC):
         Backends may return None (legacy no-op implementations); only explicit
         False means failure.
         """
-        sent = False
+        changed = False
+        all_sent = True
         for pedal, keycode in (("gas", self.gas_kc), ("brake", self.brake_kc)):
             desired = bool(getattr(state, pedal))
             previous = bool(getattr(self._prev, pedal))
             if desired == previous:
                 continue
+            changed = True
             result = self._down(keycode) if desired else self._up(keycode)
             if result is not False:
                 setattr(self._prev, pedal, desired)
-                sent = True
-        return sent
+            else:
+                all_sent = False
+        # A partial two-pedal transition is not reported as a full success.
+        return changed and all_sent
 
     @abstractmethod
     def _down(self, keycode: int): ...
