@@ -120,7 +120,12 @@ class App:
                 max_size=cap.get("max_size", 1280), max_fps=cap.get("max_fps", 30),
                 bit_rate=cap.get("video_bit_rate", 8000000),
                 queue_size=cap.get("queue_size", 180))
-            self.video_stream.start()
+            try:
+                self.video_stream.start()
+            except Exception:
+                self.video_stream.close()
+                self.controller.close()
+                raise
 
         self.mode = Mode.IDLE
         self.recorder = None
