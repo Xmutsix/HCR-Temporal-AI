@@ -133,9 +133,10 @@ class ScrcpyVideoStream:
             f"max_size={self.max_size}", f"max_fps={self.max_fps}",
             f"video_bit_rate={self.bit_rate}", "send_frame_meta=true",
             "send_device_meta=true",
-            # In scrcpy 4.x, send_stream_meta=true DISABLES codec/session
-            # metadata. We need it enabled, so explicitly pass false.
-            ("send_stream_meta=false" if tuple(int(x) for x in version.split(".")[:2]) >= (4, 0)
+            # send_stream_meta controls whether codec/session metadata is sent.
+            # It must be true: the client expects codec id + the initial 12-byte
+            # SESSION packet before the framed H.264 packets.
+            ("send_stream_meta=true" if tuple(int(x) for x in version.split(".")[:2]) >= (4, 0)
              else "send_codec_meta=true"),
         ]
         self.process = subprocess.Popen(
