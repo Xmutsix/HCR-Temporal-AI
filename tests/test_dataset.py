@@ -2,7 +2,7 @@
 import numpy as np
 import torch
 
-from hcr_ai.dataset import DemoRecorder, load_demo
+from hcr_ai.dataset import DemoRecorder, load_demo, load_demo_labels
 
 
 def test_demo_recorder_roundtrip(tmp_path):
@@ -35,3 +35,17 @@ def test_compressed_demo_roundtrip_normalizes_keys(tmp_path):
     assert demo["keys"].shape == (4, 2)
     assert demo["keys"].dtype == torch.uint8
     assert demo["keys"].tolist() == [[0, 1], [1, 0], [0, 1], [1, 0]]
+
+
+
+def test_load_demo_labels_does_not_require_frame_decode(tmp_path):
+    rec = DemoRecorder(width=32, height=24, compress_jpeg=True)
+    for i in range(3):
+        frame = np.full((24, 32, 3), i * 50, dtype=np.uint8)
+        rec.add(frame, (i % 2, (i + 1) % 2))
+    path = rec.save(tmp_path / "labels_only.pt")
+
+    labels = load_demo_labels(path)
+    assert labels.dtype == torch.uint8
+    assert labels.shape == (3, 2)
+    assert labels.tolist() == [[0, 1], [1, 0], [0, 1]]
