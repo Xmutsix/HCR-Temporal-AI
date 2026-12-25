@@ -74,8 +74,8 @@ class BehavioralCloningTrainer:
     def run(self, stop_event: threading.Event, max_epochs=None):
         paths = self._paths()
         if not paths:
-            print("[train] no demo files found; nothing to train.")
-            self.save()
+            print("[train] no demo files found; nothing to train. "
+                  "No checkpoint was written.")
             self.agent.eval()
             return
 
@@ -133,8 +133,7 @@ class BehavioralCloningTrainer:
                 if stop_event.is_set():
                     break
                 print("[train] no usable demos: each file must contain at least "
-                      f"{self.seq} frames. Stopping.")
-                self.save()
+                      f"{self.seq} frames. No checkpoint was written.")
                 self.agent.eval()
                 return
 
