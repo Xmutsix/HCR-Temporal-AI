@@ -70,7 +70,9 @@ def test_policy_learns_time_aligned_action_horizon():
     torch.manual_seed(2)
     policy = TemporalActionPolicy(dim=32, horizon=6)
     optimizer = torch.optim.AdamW(policy.parameters(), lr=3e-3)
-    conditions = torch.cat([-torch.ones(32, 32), torch.ones(32, 32)])
+    conditions = torch.zeros(64, 32)
+    conditions[:32, 0] = -1.0
+    conditions[32:, 0] = 1.0
     targets = torch.zeros(64, 6, 2)
     targets[:32, :, 1] = 1.0  # brake
     targets[32:, :, 0] = 1.0  # gas
