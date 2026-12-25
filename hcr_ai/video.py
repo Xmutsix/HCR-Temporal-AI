@@ -138,7 +138,7 @@ class ScrcpyVideoStream:
                 # First socket in forward mode: dummy byte, 64-byte device name,
                 # then stream metadata (codec id + initial width + height).
                 dummy = recv_exact(candidate, 1)
-                if dummy != b"\\x00":
+                if dummy != b"\x00":
                     raise RuntimeError(
                         f"unexpected scrcpy forward handshake byte: {dummy!r}")
                 recv_exact(candidate, 64)
@@ -169,9 +169,9 @@ class ScrcpyVideoStream:
                 server_log = "(server log unavailable)"
             exit_code = self.process.poll() if self.process is not None else "unknown"
             raise ConnectionError(
-                f"scrcpy video handshake failed after 15s: {last}\\n"
-                f"Server process exit code: {exit_code}\\n"
-                f"Server log:\\n{server_log}")
+                f"scrcpy video handshake failed after 15s: {last}\n"
+                f"Server process exit code: {exit_code}\n"
+                f"Server log:\n{server_log}")
         self.sock.settimeout(None)
         try:
             import av
