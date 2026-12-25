@@ -1,7 +1,8 @@
 """Protocol-level tests for persistent scrcpy video capture."""
 import struct
 import pytest
-from hcr_ai.video import parse_packet_header, parse_session_packet, MAX_PACKET_SIZE
+from hcr_ai.video import (parse_packet_header, parse_session_packet,
+                         merge_h264_config_packet, MAX_PACKET_SIZE)
 
 
 def test_parse_h264_media_packet_header():
@@ -65,3 +66,32 @@ def test_scrcpy_pts_flag_layout_masks_keyframe_bit():
     assert not is_session
     assert actual_flags == flags
     assert size == 1024
+
+
+
+def test_h264_config_packet_is_cached_until_media_packet():
+    config = b"\x00\x00\x00\x01\x67\x64\x00\x1f"
+    media = b"\x00\x00\x00\x01\x65\x88"
+    cached, output = merge_h264_config_packet(None, config, True)
+    assert cached == config
+    assert output is None
+    cached, output = merge_h264_config_packet(cached, media, False)
+    assert cached is None
+    assert output == config + media
+
+
+def test_h264_media_packet_without_config_passes_through():
+    media = b"\x00\x00\x00\x01\x41\x9a"
+    cached, output = merge_h264_config_packet(None, media, False)
+    assert cached is None
+    assert output == media
+
+
+def test_new_h264_config_replaces_previous_config():
+    first = b"old-sps-pps"
+    second = b"new-sps-pps"
+    cached, output = merge_h264_config_packet(None, first, True)
+    assert output is None
+    cached, output = merge_h264_config_packet(cached, second, True)
+    assert cached == second
+    assert output is None
