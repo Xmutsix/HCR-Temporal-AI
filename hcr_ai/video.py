@@ -320,11 +320,13 @@ class ScrcpyVideoStream:
                     raise
                 for frame in decoded:
                     frame_format = getattr(getattr(frame, "format", None), "name", "unknown")
+                    plane_info = [
+                        (p.width, p.height, p.line_size, p.buffer_size)
+                        for p in frame.planes
+                    ]
                     frame_info = (
                         f"width={frame.width}, height={frame.height}, "
-                        f"format={frame_format}, "
-                        f"planes={[(p.width, p.height, p.line_size, p.buffer_size) "
-                        f"for p in frame.planes]}")
+                        f"format={frame_format}, planes={plane_info}")
                     try:
                         image = frame.to_ndarray(format="bgr24")
                     except Exception:
