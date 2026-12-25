@@ -146,6 +146,7 @@ class ScrcpyVideoStream:
         # not enough: retry the complete scrcpy handshake until metadata arrives.
         deadline = time.monotonic() + 15
         last = None
+        last_session_header = None
         while time.monotonic() < deadline:
             candidate = None
             try:
@@ -163,6 +164,7 @@ class ScrcpyVideoStream:
                     # resolution is a SESSION packet in the framed video stream.
                     codec = struct.unpack(">I", recv_exact(candidate, 4))[0]
                     session_header = recv_exact(candidate, 12)
+                    last_session_header = session_header.hex(" ")
                     width, height = parse_session_packet(session_header)
                 else:
                     # Older protocol: codec id + width + height in one 12-byte block.
@@ -175,7 +177,7 @@ class ScrcpyVideoStream:
                 self.sock = candidate
                 self.codec_id, self.width, self.height = codec, width, height
                 break
-            except (OSError, ConnectionError, RuntimeError, struct.error) as exc:
+            except (OSError, ConnectionError, RuntimeError, ValueError, struct.error) as exc:
                 last = exc
                 if candidate is not None:
                     try:
@@ -194,6 +196,7 @@ class ScrcpyVideoStream:
             exit_code = self.process.poll() if self.process is not None else "unknown"
             raise ConnectionError(
                 f"scrcpy video handshake failed after 15s: {last}\n"
+                f"Last SESSION header bytes: {last_session_header or 'not received'}\n"
                 f"Server process exit code: {exit_code}\n"
                 f"Server log:\n{server_log}")
         self.sock.settimeout(None)
