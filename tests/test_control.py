@@ -349,3 +349,59 @@ def test_scrcpy_sends_big_endian_key_messages():
     up_gas = bytes([0, 1, 0, 0, 0, 0x16, 0, 0, 0, 0, 0, 0, 0, 0])
     up_brake = bytes([0, 1, 0, 0, 0, 0x15, 0, 0, 0, 0, 0, 0, 0, 0])
     assert sent == [down_gas, down_brake, up_gas, up_brake]
+
+
+def test_listener_keeps_pedal_down_until_all_aliases_are_released():
+    class K:
+        def __init__(self, name):
+            self.name = name
+
+        def __eq__(self, other):
+            return isinstance(other, K) and self.name == other.name
+
+        def __hash__(self):
+            return hash(self.name)
+
+    with patch("hcr_ai.listener.resolve_key", side_effect=lambda n: K(n)):
+        listener = PcKeyListener(["right", "d"], ["left", "a"], {}, lambda name: None)
+
+    listener._on_press(K("right"))
+    listener._on_press(K("d"))
+    listener._on_release(K("right"))
+    assert listener.gas is True
+    listener._on_release(K("d"))
+    assert listener.gas is False
+
+
+def test_controller_retries_failed_key_transitions():
+    events = []
+
+    class Flaky(KeyboardController):
+        def __init__(self):
+            super().__init__(22, 21)
+            self.fail = True
+
+        def _down(self, kc):
+            if self.fail:
+                self.fail = False
+                return False
+            events.append(("down", kc))
+            return True
+
+        def _up(self, kc):
+            if self.fail:
+                self.fail = False
+                return False
+            events.append(("up", kc))
+            return True
+
+    ctrl = Flaky()
+    assert ctrl.apply(KeyState(gas=True)) is False
+    assert ctrl._prev.gas is False
+    assert ctrl.apply(KeyState(gas=True)) is True
+    assert ctrl._prev.gas is True
+    assert ctrl.apply(KeyState(gas=False)) is False
+    assert ctrl._prev.gas is True
+    assert ctrl.apply(KeyState(gas=False)) is True
+    assert ctrl._prev.gas is False
+    assert events == [("down", 22), ("up", 22)]
