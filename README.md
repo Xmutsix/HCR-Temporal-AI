@@ -83,6 +83,12 @@ play. You can also force a backend: `python main.py --backend adb`.
 - Make sure the game is open and on-screen, the phone is unlocked, and **no scrcpy
   window is running** (HCR starts its own control server).
 
+## Learning by observation (v2 development branch)
+
+The `temporal-transformer-v2` branch introduces a roughly 20M-parameter visual-temporal agent: 512-dimensional visual features, a 6-layer / 8-head Transformer with 32-frame memory, and a deterministic head that predicts the next 12 gas/brake actions. Training targets are aligned to future frames rather than repeating the last observed action. Its checkpoint is `checkpoints/agent_temporal_v2.pt`; older checkpoints are incompatible.
+
+This architecture is experimental and has not yet been validated on the user's Windows/Android setup. A persistent scrcpy video stream is still required: the current per-frame ADB screenshot path is slow and limits the temporal quality and reaction speed.
+
 ## Learning by observation (no rewards)
 We learn by **behavioral cloning**: train the policy to reproduce the human's key
 presses from a short history of frames. No reward signal, no game-state
@@ -103,10 +109,10 @@ python train_bc.py --config config/default.yaml --epochs 10
 ```
 
 ## Important limitations
-This is an architectural scaffold, not a trained HCR2 player. The gaze
-controller, policy, and reasoner are randomly initialized until trained.
-Keep `dry_run: true` (or pass `--dry-run`) until you have trained weights and a
-real device connected.
+This is an experimental architecture, not a trained HCR2 player. The visual
+encoder, temporal Transformer and action head are randomly initialized until
+trained. Keep `dry_run: true` (or pass `--dry-run`) until you have trained weights
+and a real device connected.
 
 ## Setup (Windows, global Python)
 Use Python 3.10 or 3.11. The launcher uses the `python` executable found first in
@@ -135,12 +141,9 @@ Run a dry-run loop (no device needed if a fake adb is on PATH):
 
 ## Defaults
 Input 640x360 (letterboxed to keep the phone's aspect ratio); peripheral 160x90;
-medium 320x180; foveal crop 192x192; feature dimension 256; Transformer 4 layers
-/ 8 heads / 16 states; action horizon 12; 4 denoising steps.
+medium 320x180; foveal crop 192x192; feature dimension 512; Transformer 6 layers / 8 heads / 32 states; action horizon 12. These are v2 experimental defaults, not performance guarantees.
 
-These are initial research settings, not performance guarantees. Lower
-dimensions if VRAM is limited. Online updates are intentionally disabled by
-default.
+Online updates are intentionally disabled by default.
 
 ## Next milestones
 1. Persistent low-latency video capture (scrcpy H.264) instead of per-frame ADB.

@@ -260,3 +260,28 @@ USB-отладкой. Проверка окружения: `CHECK_ENV.bat`.
   `run.bat` и описать поведение. Для проверки инъекки есть `python main.py --test-control`.
 - Не предлагайте открывать окно scrcpy. Не просите пароли/токены.
 - Пользователь просил **передать проект другому агенту** — этот файл и есть мост.
+
+
+## 2026-12-25 — Temporal Transformer v2 development branch
+
+A separate branch `temporal-transformer-v2` was created from `stability-fixes`.
+It preserves the stability work and introduces a new experimental model:
+
+- 512-dimensional visual features;
+- 6 Transformer layers, 8 attention heads, 32-frame memory;
+- deterministic action head predicting the next 12 gas/brake labels;
+- BCE-with-logits training with per-pedal positive weighting;
+- training targets are now the actions *after* the input frame window, not a
+  repeated copy of the final input label;
+- new checkpoint `checkpoints/agent_temporal_v2.pt`; old BC checkpoints are
+  intentionally not loaded because their tensor shapes and objective differ.
+
+The target size is approximately 20M parameters. This is not yet locally tested:
+run `python -m pytest -q`, verify the exact parameter count, and profile VRAM and
+latency on the user's RTX 3060 before merging. The new model is not yet proven to
+play well.
+
+**Important unchanged bottleneck:** frame capture still uses synchronous ADB
+screenshots (historically 100–500 ms each). Manual key forwarding is decoupled
+from capture, but autonomous reaction speed and temporal data quality remain
+limited. Persistent scrcpy video capture with timestamps is the next P0 task.

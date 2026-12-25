@@ -107,6 +107,8 @@ class App:
         # BatchNorm/Dropout must be in inference mode during live play.
         # Trainer explicitly switches to train() and restores eval() on exit.
         self.agent.to(device).eval()
+        parameter_count = self.agent.parameter_count()
+        print(f"[model] HCR Temporal v2: {parameter_count / 1_000_000:.2f}M parameters")
         self.controller = build_controller(cfg, self.adb, dry)
 
         self.mode = Mode.IDLE
