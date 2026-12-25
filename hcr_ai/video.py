@@ -123,7 +123,7 @@ class ScrcpyVideoStream:
         try:
             with self._diagnostic_lock:
                 with open(self.diagnostic_log_path, "a", encoding="utf-8") as log:
-                    log.write(f"[{stamp}] {message}\\n")
+                    log.write(f"[{stamp}] {message}\n")
         except OSError:
             pass
 
@@ -134,12 +134,12 @@ class ScrcpyVideoStream:
         i = 0
         n = len(payload)
         while i + 4 < n and len(found) < 16:
-            if payload[i:i + 4] == b"\\x00\\x00\\x00\\x01":
+            if payload[i:i + 4] == b"\x00\x00\x00\x01":
                 start = i + 4
                 if start < n:
                     found.append(payload[start] & 0x1F)
                 i = start + 1
-            elif payload[i:i + 3] == b"\\x00\\x00\\x01":
+            elif payload[i:i + 3] == b"\x00\x00\x01":
                 start = i + 3
                 if start < n:
                     found.append(payload[start] & 0x1F)
@@ -314,9 +314,9 @@ class ScrcpyVideoStream:
                     decoded = self._decoder.decode(packet)
                 except Exception:
                     self._diag(
-                        "DECODE ERROR\\n" + traceback.format_exc() +
-                        "\\nLast packets (oldest first):\\n  " +
-                        "\\n  ".join(self._recent_packets))
+                        "DECODE ERROR\n" + traceback.format_exc() +
+                        "\nLast packets (oldest first):\n  " +
+                        "\n  ".join(self._recent_packets))
                     raise
                 for frame in decoded:
                     image = frame.to_ndarray(format="bgr24")
@@ -344,7 +344,7 @@ class ScrcpyVideoStream:
             if not self.stop_event.is_set():
                 self.last_error = exc
                 self._diag(
-                    f"STREAM STOPPED: {type(exc).__name__}: {exc}\\n" +
+                    f"STREAM STOPPED: {type(exc).__name__}: {exc}\n" +
                     traceback.format_exc())
                 print(f"[video] stream stopped: {type(exc).__name__}: {exc}")
                 print(f"[video] decoder diagnostics: {self.diagnostic_log_path}")
