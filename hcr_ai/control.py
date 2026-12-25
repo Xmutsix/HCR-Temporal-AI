@@ -78,20 +78,23 @@ class KeyboardController(ABC):
         self._prev = KeyState()
 
     def apply(self, state: KeyState):
+        """Apply only state transitions that the backend accepted.
+
+        A failed socket send must not be recorded as a successful key transition:
+        otherwise the pump believes a pedal is held/released and never retries.
+        Backends may return None (legacy no-op implementations); only explicit
+        False means failure.
+        """
         sent = False
-        if state.gas and not self._prev.gas:
-            self._down(self.gas_kc)
-            sent = True
-        elif not state.gas and self._prev.gas:
-            self._up(self.gas_kc)
-            sent = True
-        if state.brake and not self._prev.brake:
-            self._down(self.brake_kc)
-            sent = True
-        elif not state.brake and self._prev.brake:
-            self._up(self.brake_kc)
-            sent = True
-        self._prev = KeyState(state.gas, state.brake)
+        for pedal, keycode in (("gas", self.gas_kc), ("brake", self.brake_kc)):
+            desired = bool(getattr(state, pedal))
+            previous = bool(getattr(self._prev, pedal))
+            if desired == previous:
+                continue
+            result = self._down(keycode) if desired else self._up(keycode)
+            if result is not False:
+                setattr(self._prev, pedal, desired)
+                sent = True
         return sent
 
     @abstractmethod
@@ -133,8 +136,8 @@ class AdbKeyboardController(KeyboardController):
         return True
 
     def _up(self, keycode):
-        # Cannot release a tap; the game treats a brief tap as a short press.
-        return False
+        # keyevent is a tap (press+release), so there is no held key to release.
+        return True
 
 
 class ScrcpyKeyboardController(KeyboardController):
