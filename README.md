@@ -109,10 +109,10 @@ python train_bc.py --config config/default.yaml --epochs 10
 ```
 
 ## Important limitations
-This is an architectural scaffold, not a trained HCR2 player. The gaze
-controller, policy, and reasoner are randomly initialized until trained.
-Keep `dry_run: true` (or pass `--dry-run`) until you have trained weights and a
-real device connected.
+This is an experimental architecture, not a trained HCR2 player. The visual
+encoder, temporal Transformer and action head are randomly initialized until
+trained. Keep `dry_run: true` (or pass `--dry-run`) until you have trained weights
+and a real device connected.
 
 ## Setup (Windows, global Python)
 Use Python 3.10 or 3.11. The launcher uses the `python` executable found first in
@@ -143,9 +143,7 @@ Run a dry-run loop (no device needed if a fake adb is on PATH):
 Input 640x360 (letterboxed to keep the phone's aspect ratio); peripheral 160x90;
 medium 320x180; foveal crop 192x192; feature dimension 512; Transformer 6 layers / 8 heads / 32 states; action horizon 12. These are v2 experimental defaults, not performance guarantees.
 
-These are initial research settings, not performance guarantees. Lower
-dimensions if VRAM is limited. Online updates are intentionally disabled by
-default.
+Online updates are intentionally disabled by default.
 
 ## Next milestones
 1. Persistent low-latency video capture (scrcpy H.264) instead of per-frame ADB.
