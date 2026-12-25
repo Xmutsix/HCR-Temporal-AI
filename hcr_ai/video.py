@@ -98,6 +98,11 @@ class ScrcpyVideoStream:
         version = self.version or _scrcpy_version(jar) or "2.4"
         # This SCID and port isolate video from the existing control-only session.
         abstract = f"localabstract:scrcpy_{self._scid_hex()}"
+        try:
+            self.adb.shell("pkill", "-f", f"scrcpy.Server.*scid={self._scid_hex()}")
+        except Exception:
+            pass
+        time.sleep(0.2)
         subprocess.run(self.adb._base() + ["forward", "--remove", f"tcp:{self.port}"],
                        capture_output=True, timeout=self.adb.timeout)
         self.adb.push(jar, "/data/local/tmp/hcr-scrcpy-video.jar")
@@ -133,6 +138,7 @@ class ScrcpyVideoStream:
             raise RuntimeError(f"unexpected scrcpy forward handshake byte: {dummy!r}")
         recv_exact(self.sock, 64)  # fixed-size, NUL-padded device name
         codec, self.width, self.height = struct.unpack(">III", recv_exact(self.sock, 12))
+        self.codec_id = codec
         if codec != H264_CODEC_ID:
             raise RuntimeError(
                 f"scrcpy video codec 0x{codec:08x} is not H.264; configure scrcpy H.264")
@@ -198,7 +204,12 @@ class ScrcpyVideoStream:
 
     def read_latest(self, timeout=2.0):
         """Wait for a frame, then discard stale queued frames to minimize PLAY latency."""
-        item = self.frames.get(timeout=timeout)
+        try:
+            item = self.frames.get(timeout=timeout)
+        except queue.Empty:
+            if self.last_error is not None:
+                raise RuntimeError(f"scrcpy video decoder failed: {self.last_error}")
+            raise
         while True:
             try:
                 item = self.frames.get_nowait()
@@ -207,7 +218,12 @@ class ScrcpyVideoStream:
 
     def read_all(self, timeout=2.0):
         """Wait for one frame, then return the full queued batch for loss-minimized RECORD."""
-        items = [self.frames.get(timeout=timeout)]
+        try:
+            items = [self.frames.get(timeout=timeout)]
+        except queue.Empty:
+            if self.last_error is not None:
+                raise RuntimeError(f"scrcpy video decoder failed: {self.last_error}")
+            raise
         items.extend(self.drain())
         return items
 
