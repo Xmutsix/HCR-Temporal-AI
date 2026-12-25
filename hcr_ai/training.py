@@ -75,6 +75,7 @@ class BehavioralCloningTrainer:
         if not clips:
             print("[train] no demos found; nothing to train. Stopping.")
             self.save()
+            self.agent.eval()
             return
         print(f"[train] {len(clips)} clips loaded; training on {self.device}")
         epoch = 0
