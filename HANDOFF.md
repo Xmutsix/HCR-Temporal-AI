@@ -338,3 +338,13 @@ parser for subsequent resolution changes. Default bitrate changed from 8 to
 10 Mbps. Added protocol tests for session dimensions and missing session flag.
 Still requires python -m pytest -q and a real Samsung SM-G990B / scrcpy 4.1 run;
 do not claim device validation until the user supplies the new log.
+
+
+## Follow-up correction: scrcpy session packet byte offsets
+The user's next run failed because parse_session_packet checked the MSB of the
+first u32 correctly in concept, but incorrectly unpacked the first 8 bytes as
+(flag+width). Actual scrcpy layout is: bytes 0..3 flags/reserved (MSB is session
+flag), bytes 4..7 width, bytes 8..11 height. Parser now reads flags separately
+and dimensions from bytes 4..11. Protocol test fixture corrected to match the
+wire layout. User must download the latest branch ZIP and retest; no device run
+or test suite execution has yet been performed here.
