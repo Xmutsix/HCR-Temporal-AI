@@ -345,7 +345,9 @@ def launch_scrcpy_server(adb, port=27183, server_jar=None, version=None, max_siz
         cmd = ["shell", "CLASSPATH=/data/local/tmp/scrcpy-server.jar", "app_process", "/",
                "com.genymobile.scrcpy.Server", str(version),
                "tunnel_forward=true", "video=false", "audio=false", "control=true",
-               "keyboard=" + keyboard_mode, "cleanup=false", f"max_size={max_size}"]
+               # scrcpy 4.x no longer accepts the legacy keyboard= option.
+               # Injected Android keycodes use the control protocol directly.
+               "cleanup=false", f"max_size={max_size}"]
         subprocess.Popen(adb._base() + cmd, stdout=logf, stderr=logf)
         print(f"[scrcpy] launching control server (scrcpy {version}) -> tcp:{port}\n"
               f"         [{server_jar}]\n         server log -> {log_path}")
