@@ -59,6 +59,13 @@ class DemoRecorder:
         return path
 
 
+def load_demo_labels(path):
+    """Load only action labels and metadata without decoding recorded JPEG frames."""
+    data = torch.load(path, map_location="cpu", weights_only=False)
+    keys = torch.as_tensor(data["keys"], dtype=torch.uint8)
+    return keys
+
+
 def load_demo(path):
     """Load a demo saved by DemoRecorder. Returns a dict with 'frames' (N,H,W,3)
     uint8 tensor and 'keys' (N,2) uint8 tensor."""
