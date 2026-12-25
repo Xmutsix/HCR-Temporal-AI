@@ -1,7 +1,7 @@
 """Protocol-level tests for persistent scrcpy video capture."""
 import struct
 import pytest
-from hcr_ai.video import parse_packet_header, MAX_PACKET_SIZE
+from hcr_ai.video import parse_packet_header, parse_session_packet, MAX_PACKET_SIZE
 
 
 def test_parse_h264_media_packet_header():
@@ -46,3 +46,13 @@ def test_keyboard_state_history_aligns_frames_to_last_prior_event():
     assert listener.state_at(250) == (True, False)
     assert listener.state_at(350) == (True, True)
     assert listener.state_at(450) == (False, True)
+
+
+def test_parse_scrcpy_41_session_packet_dimensions():
+    header = struct.pack(">III", 0x80000000 | 1280, 720, 0)
+    assert parse_session_packet(header) == (1280, 720)
+
+
+def test_reject_session_packet_without_flag():
+    with pytest.raises(ValueError):
+        parse_session_packet(struct.pack(">III", 1280, 720, 0))
