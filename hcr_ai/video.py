@@ -81,6 +81,9 @@ class ScrcpyVideoStream:
         self.width = self.height = 0
         self.frames_decoded = 0
         self.frames_dropped = 0
+        self.current_fps = 0.0
+        self._fps_window_start = time.monotonic()
+        self._fps_window_count = 0
         self.last_error = None
         self._decoder = None
 
@@ -119,6 +122,9 @@ class ScrcpyVideoStream:
         ]
         self.process = subprocess.Popen(
             self.adb._base() + args, stdout=self.log_file, stderr=self.log_file)
+        # Give app_process time to bind the remote abstract socket before the
+        # local adb-forward listener accepts the first TCP connection.
+        time.sleep(0.7)
         deadline = time.monotonic() + 15
         last = None
         while time.monotonic() < deadline:
@@ -182,6 +188,13 @@ class ScrcpyVideoStream:
                 for frame in decoded:
                     image = frame.to_ndarray(format="bgr24")
                     self.frames_decoded += 1
+                    self._fps_window_count += 1
+                    now = time.monotonic()
+                    elapsed = now - self._fps_window_start
+                    if elapsed >= 1.0:
+                        self.current_fps = self._fps_window_count / elapsed
+                        self._fps_window_count = 0
+                        self._fps_window_start = now
                     item = CapturedFrame(
                         image_bgr=image, pts_us=int(frame.pts or pts_us),
                         received_ns=time.monotonic_ns(), sequence=self.frames_decoded)
