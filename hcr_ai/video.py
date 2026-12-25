@@ -21,7 +21,7 @@ import numpy as np
 
 
 H264_CODEC_ID = 0x68323634
-MAX_PACKET_SIZE = 10 * 1024 * 1024
+MAX_PACKET_SIZE = 64 * 1024 * 1024
 VIDEO_SCID = "7e57a11c"
 VIDEO_PORT = 27184
 
@@ -100,6 +100,7 @@ class ScrcpyVideoStream:
         self._fps_window_count = 0
         self.last_error = None
         self._decoder = None
+        self._config_packet = None
 
     @staticmethod
     def _find_server():
@@ -228,8 +229,18 @@ class ScrcpyVideoStream:
                     self.width, self.height = parse_session_packet(header)
                     continue
                 payload = recv_exact(self.sock, size)
-                # scrcpy frame flags: bit 62=config, bit 61=key frame; low 61 bits=PTS.
+                # scrcpy sends H.264 codec configuration (SPS/PPS) as a
+                # separate CONFIG packet. FFmpeg must receive it together
+                # with the following media packet; sending CONFIG by itself
+                # can make avcodec_send_packet() reject the data.
                 is_config = bool(pts_flags & (1 << 62))
+                if is_config:
+                    self._config_packet = payload
+                    continue
+                if self._config_packet is not None:
+                    payload = self._config_packet + payload
+                    self._config_packet = None
+
                 pts_us = pts_flags & ((1 << 61) - 1)
                 packet = av.Packet(payload)
                 packet.pts = None if is_config else pts_us
