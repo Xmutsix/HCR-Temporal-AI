@@ -14,6 +14,8 @@ import subprocess
 import tempfile
 import threading
 import time
+import traceback
+from collections import deque
 from dataclasses import dataclass
 from fractions import Fraction
 
@@ -85,7 +87,7 @@ class ScrcpyVideoStream:
 
     def __init__(self, adb, server_jar=None, version=None, host="127.0.0.1",
                  port=VIDEO_PORT, max_size=1280, max_fps=30, bit_rate=8_000_000,
-                 queue_size=180, log_path=None):
+                 queue_size=180, log_path=None, diagnostic_log_path=None):
         self.adb = adb
         self.server_jar = server_jar
         self.version = version
@@ -94,6 +96,10 @@ class ScrcpyVideoStream:
         self.bit_rate = int(bit_rate)
         self.log_path = log_path or os.path.join(
             tempfile.gettempdir(), "hcr_scrcpy_video.log")
+        self.diagnostic_log_path = diagnostic_log_path or os.path.join(
+            tempfile.gettempdir(), "hcr_scrcpy_decoder.log")
+        self._recent_packets = deque(maxlen=24)
+        self._diagnostic_lock = threading.Lock()
         self.frames = queue.Queue(maxsize=max(2, int(queue_size)))
         self.stop_event = threading.Event()
         self.thread = None
@@ -110,6 +116,44 @@ class ScrcpyVideoStream:
         self.last_error = None
         self._decoder = None
         self._config_packet = None
+
+    def _diag(self, message):
+        """Append decoder diagnostics without mixing them into scrcpy server output."""
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            with self._diagnostic_lock:
+                with open(self.diagnostic_log_path, "a", encoding="utf-8") as log:
+                    log.write(f"[{stamp}] {message}\\n")
+        except OSError:
+            pass
+
+    @staticmethod
+    def _nal_types(payload: bytes):
+        """Return H.264 NAL unit types found in Annex-B or 4-byte length-prefixed data."""
+        found = []
+        i = 0
+        n = len(payload)
+        while i + 4 < n and len(found) < 16:
+            if payload[i:i + 4] == b"\\x00\\x00\\x00\\x01":
+                start = i + 4
+                if start < n:
+                    found.append(payload[start] & 0x1F)
+                i = start + 1
+            elif payload[i:i + 3] == b"\\x00\\x00\\x01":
+                start = i + 3
+                if start < n:
+                    found.append(payload[start] & 0x1F)
+                i = start + 1
+            else:
+                # scrcpy/FFmpeg normally uses Annex-B; also recognize AVCC lengths.
+                length = int.from_bytes(payload[i:i + 4], "big")
+                if 0 < length <= n - i - 4:
+                    nal = i + 4
+                    found.append(payload[nal] & 0x1F)
+                    i = nal + length
+                else:
+                    i += 1
+        return found
 
     @staticmethod
     def _find_server():
@@ -217,6 +261,11 @@ class ScrcpyVideoStream:
                 "PyAV is required for persistent scrcpy video decoding. "
                 "Install only this package: python -m pip install av") from exc
         self._decoder = av.CodecContext.create("h264", "r")
+        self._recent_packets.clear()
+        self._diag(
+            f"START PyAV={av.__version__}; FFmpeg={av.library_versions}; "
+            f"codec=h264; stream={self.width}x{self.height}; "
+            f"SCID={self._scid_hex()}")
         self.sock.settimeout(None)
         self.thread = threading.Thread(target=self._reader, name="scrcpy-video", daemon=True)
         self.thread.start()
@@ -236,6 +285,8 @@ class ScrcpyVideoStream:
                 is_session, pts_flags, size = parse_packet_header(header)
                 if is_session:
                     self.width, self.height = parse_session_packet(header)
+                    self._diag(f"SESSION dimensions={self.width}x{self.height} "
+                               f"header={header.hex(' ')}")
                     continue
                 payload = recv_exact(self.sock, size)
                 # scrcpy sends H.264 codec configuration (SPS/PPS) as a
@@ -249,11 +300,24 @@ class ScrcpyVideoStream:
                     continue
 
                 pts_us = pts_flags & ((1 << 61) - 1)
+                is_keyframe = bool(pts_flags & (1 << 61))
+                packet_info = (
+                    f"size={size}, config={is_config}, keyframe={is_keyframe}, "
+                    f"pts_us={pts_us}, nal_types={self._nal_types(payload)}, "
+                    f"prefix={payload[:48].hex(' ')}")
+                self._recent_packets.append(packet_info)
                 packet = av.Packet(payload)
                 packet.pts = None if is_config else pts_us
                 packet.dts = packet.pts
                 packet.time_base = Fraction(1, 1_000_000)
-                decoded = self._decoder.decode(packet)
+                try:
+                    decoded = self._decoder.decode(packet)
+                except Exception:
+                    self._diag(
+                        "DECODE ERROR\\n" + traceback.format_exc() +
+                        "\\nLast packets (oldest first):\\n  " +
+                        "\\n  ".join(self._recent_packets))
+                    raise
                 for frame in decoded:
                     image = frame.to_ndarray(format="bgr24")
                     self.frames_decoded += 1
@@ -279,7 +343,11 @@ class ScrcpyVideoStream:
         except Exception as exc:
             if not self.stop_event.is_set():
                 self.last_error = exc
-                print(f"[video] stream stopped: {exc}")
+                self._diag(
+                    f"STREAM STOPPED: {type(exc).__name__}: {exc}\\n" +
+                    traceback.format_exc())
+                print(f"[video] stream stopped: {type(exc).__name__}: {exc}")
+                print(f"[video] decoder diagnostics: {self.diagnostic_log_path}")
 
     def read_latest(self, timeout=2.0):
         """Wait for a frame, then discard stale queued frames to minimize PLAY latency."""
