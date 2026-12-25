@@ -17,7 +17,7 @@ if errorlevel 1 (
 )
 
 echo [1/3] Checking Python and required libraries...
-python -c "import sys, torch, cv2, numpy, yaml; print('Python:', sys.version.split()[0]); print('PyTorch:', torch.__version__); print('OpenCV:', cv2.__version__); print('NumPy:', numpy.__version__); print('CUDA available:', torch.cuda.is_available()); print('GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'not detected')"
+python -c "import sys, torch, cv2, numpy, yaml, pynput; print('Python:', sys.version.split()[0]); print('PyTorch:', torch.__version__); print('OpenCV:', cv2.__version__); print('NumPy:', numpy.__version__); print('pynput: OK'); print('CUDA available:', torch.cuda.is_available()); print('GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'not detected')"
 if errorlevel 1 (
     echo.
     echo [ERROR] A required Python library could not be imported.
