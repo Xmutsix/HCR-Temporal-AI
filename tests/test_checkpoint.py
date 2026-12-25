@@ -43,3 +43,17 @@ def test_corrupt_checkpoint_without_backup_returns_none(tmp_path):
     assert error
     assert not path.exists()
     assert len(list(tmp_path.glob("agent.pt.corrupt_*"))) == 1
+
+
+def test_completed_temporary_checkpoint_is_recovered(tmp_path):
+    path = tmp_path / "agent.pt"
+    temporary = tmp_path / "agent.pt.tmp"
+    torch.save({"step": 17}, temporary)
+
+    payload, loaded_path, error = load_checkpoint(path, map_location="cpu")
+
+    assert payload["step"] == 17
+    assert loaded_path == str(path)
+    assert error is None
+    assert path.exists()
+    assert not temporary.exists()
