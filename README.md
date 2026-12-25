@@ -181,7 +181,8 @@ Online updates are intentionally disabled by default.
 
 
 ### scrcpy 4.1 protocol note
-For scrcpy 4.x, send_stream_meta=true disables stream metadata; this project
-explicitly uses send_stream_meta=false, reads the 4-byte codec id, then parses
-the initial 12-byte SESSION packet for the actual video dimensions. The
+For scrcpy 4.x, this project enables send_stream_meta=true so the server
+sends the 4-byte codec id followed by the initial 12-byte SESSION packet with
+the actual video dimensions. The 12-byte SESSION packet is distinct from the
+12-byte media-frame header. The
 configured video bitrate is 10 Mbps by default.
