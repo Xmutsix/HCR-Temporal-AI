@@ -49,13 +49,13 @@ def test_keyboard_state_history_aligns_frames_to_last_prior_event():
 
 
 def test_parse_scrcpy_41_session_packet_dimensions():
-    header = struct.pack(">III", 0x80000000 | 1280, 720, 0)
+    header = struct.pack(">III", 0x80000000, 1280, 720)
     assert parse_session_packet(header) == (1280, 720)
 
 
 def test_reject_session_packet_without_flag():
     with pytest.raises(ValueError):
-        parse_session_packet(struct.pack(">III", 1280, 720, 0))
+        parse_session_packet(struct.pack(">III", 0, 1280, 720))
 
 
 def test_scrcpy_pts_flag_layout_masks_keyframe_bit():
