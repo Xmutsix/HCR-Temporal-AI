@@ -71,6 +71,9 @@ def load_demo(path):
     else:
         frames = data["frames"]
         keys = data["keys"]
+    # Compressed recordings store keys as a NumPy array; uncompressed ones
+    # store a tensor. Normalize both formats for the trainer.
+    keys = torch.as_tensor(keys, dtype=torch.uint8)
     return {"frames": frames, "keys": keys, "meta": data["meta"]}
 
 
