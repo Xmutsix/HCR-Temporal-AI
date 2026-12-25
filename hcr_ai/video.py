@@ -205,6 +205,12 @@ class ScrcpyVideoStream:
             except queue.Empty:
                 return item
 
+    def read_all(self, timeout=2.0):
+        """Wait for one frame, then return the full queued batch for loss-minimized RECORD."""
+        items = [self.frames.get(timeout=timeout)]
+        items.extend(self.drain())
+        return items
+
     def drain(self):
         """Return all currently queued frames in timestamp order (for RECORD)."""
         items = []
