@@ -48,10 +48,11 @@ def parse_session_packet(header: bytes):
     """Return (width, height) from a 4.1+ 12-byte session metadata packet."""
     if len(header) != 12:
         raise ValueError("scrcpy session header must be 12 bytes")
-    flag_and_width, height = struct.unpack(">II", header[:8])
-    if not (flag_and_width & 0x80000000):
+    # Layout: 4-byte flags/reserved, 4-byte width, 4-byte height.
+    flags = struct.unpack(">I", header[:4])[0]
+    if not (flags & 0x80000000):
         raise ValueError("scrcpy session packet flag is missing")
-    width = flag_and_width & 0x7FFFFFFF
+    width, height = struct.unpack(">II", header[4:12])
     if not width or not height:
         raise ValueError(f"invalid scrcpy session dimensions: {width}x{height}")
     return width, height
