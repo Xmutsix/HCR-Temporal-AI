@@ -65,10 +65,23 @@ class BehavioralCloningTrainer:
         self.dataset_dir = cfg["dataset"]["dir"]
         self.seq = int(cfg["temporal"]["sequence_length"])
         self.horizon = int(cfg["policy"]["horizon"])
-        self.batch = max(1, int(learn.get("batch_size", 1)))
+        self.batch = max(1, int(learn.get("batch_size", 4)))
         self.lr = float(learn.get("lr", 2e-4))
         self.save_every = max(1, int(learn.get("save_every_epochs", 1)))
+        self.save_every_steps = max(0, int(learn.get("save_every_steps", 500)))
         self.max_demos = learn.get("max_demos")
+        amp_mode = str(learn.get("amp", "auto")).lower()
+        self.amp_enabled = self.device.type == "cuda" and amp_mode != "off"
+        self.amp_dtype = torch.float16
+        if self.amp_enabled and amp_mode in ("auto", "bf16") and torch.cuda.is_bf16_supported():
+            self.amp_dtype = torch.bfloat16
+        elif self.amp_enabled and amp_mode == "bf16":
+            self._amp_fallback = "bf16 unsupported; using fp16"
+        else:
+            self._amp_fallback = None
+        self.scaler = torch.amp.GradScaler(
+            "cuda", enabled=self.amp_enabled and self.amp_dtype == torch.float16)
+        self.resume_payload = None
         self.checkpoint = learn.get("checkpoint") or os.path.join(
             learn.get("checkpoint_dir", "checkpoints"), "agent_temporal_v2.pt")
         self.grad_clip = float(learn.get("grad_clip", 1.0))
@@ -77,24 +90,40 @@ class BehavioralCloningTrainer:
         self.logger = TrainingLog(log_path)
         self.global_step = 0
 
+        amp_name = str(self.amp_dtype).replace("torch.", "") if self.amp_enabled else "off"
         self._log(
-            f"TRAINER INIT device={self.device}; batch={self.batch}; "
+            f"TRAINER INIT device={self.device}; batch={self.batch}; amp={amp_name}; "
             f"sequence={self.seq}; horizon={self.horizon}; lr={self.lr}; "
             f"checkpoint={self.checkpoint}; log={self.logger.path}")
+        if getattr(self, "_amp_fallback", None):
+            self._log(f"AMP WARNING {self._amp_fallback}")
 
         if os.path.exists(self.checkpoint):
             started = time.perf_counter()
             self._log(f"CHECKPOINT LOAD START path={self.checkpoint}")
             state = torch.load(self.checkpoint, map_location=device, weights_only=False)
-            agent.load_state_dict(state)
+            if isinstance(state, dict) and "model_state" in state:
+                agent.load_state_dict(state["model_state"])
+                self.resume_payload = state
+                self.global_step = int(state.get("global_step", 0))
+            else:
+                # Backward compatibility with checkpoints containing a raw state_dict.
+                agent.load_state_dict(state)
             self._log(
-                f"CHECKPOINT LOAD DONE seconds={time.perf_counter() - started:.2f}")
+                f"CHECKPOINT LOAD DONE seconds={time.perf_counter() - started:.2f}; "
+                f"resume_step={self.global_step}")
 
         agent.to(device).train()
         started = time.perf_counter()
         self.opt = torch.optim.AdamW(
             agent.parameters(), lr=self.lr,
             weight_decay=float(learn.get("weight_decay", 1e-4)))
+        if self.resume_payload and self.resume_payload.get("optimizer_state"):
+            try:
+                self.opt.load_state_dict(self.resume_payload["optimizer_state"])
+                self._log("OPTIMIZER STATE RESTORED")
+            except Exception as exc:
+                self._log(f"OPTIMIZER RESTORE WARNING {type(exc).__name__}: {exc}")
         self._log(f"OPTIMIZER READY seconds={time.perf_counter() - started:.3f}")
         self.pos_weight = None
 
@@ -130,8 +159,10 @@ class BehavioralCloningTrainer:
             negatives = total - positives
             ratio = (negatives / positives.clamp_min(1.0)).clamp(0.5, 5.0)
             result = ratio.to(device=self.device, dtype=torch.float32)
+        rates = (positives / max(total, 1)).tolist()
         self._log(
-            f"CLASS BALANCE DONE frames={total}; pos_weight={result.tolist()}; "
+            f"CLASS BALANCE DONE frames={total}; gas_rate={rates[0]:.4f}; "
+            f"brake_rate={rates[1]:.4f}; pos_weight={result.tolist()}; "
             f"seconds={time.perf_counter() - started:.2f}")
         return result
 
@@ -213,47 +244,29 @@ class BehavioralCloningTrainer:
                         prep_seconds = time.perf_counter() - prep_started
 
                         self.opt.zero_grad(set_to_none=True)
-                        use_cuda_timing = self.device.type == "cuda"
-                        if use_cuda_timing:
-                            forward_begin = torch.cuda.Event(enable_timing=True)
-                            forward_end = torch.cuda.Event(enable_timing=True)
-                            backward_begin = torch.cuda.Event(enable_timing=True)
-                            backward_end = torch.cuda.Event(enable_timing=True)
-                            optimizer_begin = torch.cuda.Event(enable_timing=True)
-                            optimizer_end = torch.cuda.Event(enable_timing=True)
-                            forward_begin.record()
-                        else:
-                            forward_started = time.perf_counter()
+                        # Mixed precision reduces activation memory and uses Tensor Cores
+                        # on supported NVIDIA GPUs. BF16 is preferred when available.
+                        with torch.autocast(
+                            device_type=self.device.type,
+                            dtype=self.amp_dtype,
+                            enabled=self.amp_enabled
+                        ):
+                            latent, _ = self.agent(batch_frames)
+                            loss = self.agent.policy.loss(
+                                latent, batch_actions, pos_weight=self.pos_weight)
 
-                        latent, _ = self.agent(batch_frames)
-                        loss = self.agent.policy.loss(
-                            latent, batch_actions, pos_weight=self.pos_weight)
-                        if use_cuda_timing:
-                            forward_end.record()
-                            backward_begin.record()
+                        if self.scaler.is_enabled():
+                            self.scaler.scale(loss).backward()
+                            self.scaler.unscale_(self.opt)
+                            torch.nn.utils.clip_grad_norm_(
+                                self.agent.parameters(), self.grad_clip)
+                            self.scaler.step(self.opt)
+                            self.scaler.update()
                         else:
-                            forward_seconds = time.perf_counter() - forward_started
-                            backward_started = time.perf_counter()
-
-                        loss.backward()
-                        torch.nn.utils.clip_grad_norm_(
-                            self.agent.parameters(), self.grad_clip)
-                        if use_cuda_timing:
-                            backward_end.record()
-                            optimizer_begin.record()
-                        else:
-                            backward_seconds = time.perf_counter() - backward_started
-                            optimizer_started = time.perf_counter()
-
-                        self.opt.step()
-                        if use_cuda_timing:
-                            optimizer_end.record()
-                            torch.cuda.synchronize(self.device)
-                            forward_seconds = forward_begin.elapsed_time(forward_end) / 1000.0
-                            backward_seconds = backward_begin.elapsed_time(backward_end) / 1000.0
-                            optimizer_seconds = optimizer_begin.elapsed_time(optimizer_end) / 1000.0
-                        else:
-                            optimizer_seconds = time.perf_counter() - optimizer_started
+                            loss.backward()
+                            torch.nn.utils.clip_grad_norm_(
+                                self.agent.parameters(), self.grad_clip)
+                            self.opt.step()
 
                         step_seconds = time.perf_counter() - step_started
                         loss_value = float(loss.detach().item())
@@ -270,12 +283,11 @@ class BehavioralCloningTrainer:
                             f"STEP {self.global_step} epoch={epoch + 1} "
                             f"demo={file_position}/{len(file_order)} "
                             f"batch={offset // self.batch + 1}/{demo_batches} "
-                            f"loss={loss_value:.6f}; "
-                            f"prep={prep_seconds:.3f}s forward={forward_seconds:.3f}s "
-                            f"backward={backward_seconds:.3f}s "
-                            f"optimizer={optimizer_seconds:.3f}s "
+                            f"loss={loss_value:.6f}; prep={prep_seconds:.3f}s "
                             f"total={step_seconds:.3f}s ({steps_per_sec:.2f} steps/s)"
                             f"{memory}")
+                        if self.save_every_steps and self.global_step % self.save_every_steps == 0:
+                            self.save()
                         del batch_frames, batch_actions, latent, loss
 
                     del demo, frames, keys
@@ -300,7 +312,8 @@ class BehavioralCloningTrainer:
                 if max_epochs is not None and epoch >= max_epochs:
                     break
 
-            if epoch:
+            if self.global_step > 0 and (epoch or stop_event.is_set()):
+                # Save even when the user interrupts halfway through an epoch.
                 self.save()
             self.agent.eval()
             self._log(
@@ -316,7 +329,15 @@ class BehavioralCloningTrainer:
     def save(self):
         started = time.perf_counter()
         os.makedirs(os.path.dirname(self.checkpoint) or ".", exist_ok=True)
-        torch.save(self.agent.state_dict(), self.checkpoint)
+        temporary = self.checkpoint + ".tmp"
+        payload = {
+            "format_version": 2,
+            "model_state": self.agent.state_dict(),
+            "optimizer_state": self.opt.state_dict(),
+            "global_step": self.global_step,
+        }
+        torch.save(payload, temporary)
+        os.replace(temporary, self.checkpoint)
         self._log(
-            f"CHECKPOINT SAVED path={self.checkpoint}; "
+            f"CHECKPOINT SAVED path={self.checkpoint}; step={self.global_step}; "
             f"seconds={time.perf_counter() - started:.2f}")
