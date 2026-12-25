@@ -323,3 +323,18 @@ these device-level checks pass. Even a healthy 30 FPS stream has frame cadence,
 USB/decoder latency and inference latency; it is low-latency streaming, not zero
 latency. A control-server reconnect may still require special handling if it
 causes the legacy launcher to restart the other scrcpy session.
+
+
+## 2026-12-25 — scrcpy 4.1 metadata parser correction
+The user's first real-device run exposed 2147483648x1280 followed by packet
+size 0. The cause was treating the 4.1 session metadata as the legacy 12-byte
+(codec + width + height) stream metadata. In scrcpy 4.x, the video stream sends
+a 4-byte codec id followed by a 12-byte SESSION packet; its first 32-bit word
+contains the session flag in bit 31 and width in the lower 31 bits, followed by
+height and an extra field. Also, send_stream_meta=true disables that metadata,
+so the launch argument must be send_stream_meta=false. The parser now reads
+the codec id and initial session packet separately and uses the same session
+parser for subsequent resolution changes. Default bitrate changed from 8 to
+10 Mbps. Added protocol tests for session dimensions and missing session flag.
+Still requires python -m pytest -q and a real Samsung SM-G990B / scrcpy 4.1 run;
+do not claim device validation until the user supplies the new log.
