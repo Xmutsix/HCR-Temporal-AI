@@ -139,8 +139,11 @@ class App:
             p = plan_transition(self.mode, target, self.record_in_active)
             if p["save_recorder"]:
                 self._save_recorder()
-            if p["stop_training"]:
-                self._stop_training()
+            if p["stop_training"] and not self._stop_training():
+                # Do not enter PLAY while a previous training thread may still
+                # be updating the same model parameters.
+                print("[train] stop is still pending; mode transition cancelled.")
+                return
             if p["reset_agent"]:
                 self.agent.reset()
             if p["new_recorder"] and not self.no_record:
@@ -166,8 +169,13 @@ class App:
     def _stop_training(self):
         self.train_stop.set()
         if self.train_thread is not None:
-            self.train_thread.join(timeout=30)
+            self.train_thread.join(timeout=60)
+            if self.train_thread.is_alive():
+                print("[train] WARNING: training did not stop within 60s; "
+                      "keeping the thread reference and refusing mode transition.")
+                return False
         self.train_thread = None
+        return True
 
     def _save_recorder(self):
         if self.recorder and len(self.recorder) > 0:
