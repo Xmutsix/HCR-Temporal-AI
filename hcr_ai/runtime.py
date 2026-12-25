@@ -161,6 +161,9 @@ class App:
             if p["reset_agent"]:
                 self.agent.reset()
             if p["new_recorder"] and not self.no_record:
+                # Discard idle frames so a new demo never inherits stale images.
+                if self.video_stream is not None:
+                    self.video_stream.drain()
                 # Compression belongs to the dataset config. Keeping frames as
                 # JPEG avoids multi-gigabyte RAM spikes during long recordings.
                 self.recorder = DemoRecorder(
