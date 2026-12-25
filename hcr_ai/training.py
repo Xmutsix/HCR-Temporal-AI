@@ -28,7 +28,9 @@ def build_clips(directory, sequence_length, horizon, max_demos=None):
     clips = []
     for path in paths:
         demo = load_demo(path)
-        frames = demo["frames"].float().div_(255.0)
+        # Keep the complete demo in uint8 on CPU. Converting every frame to
+        # float32 here multiplies dataset RAM usage by 4 before batching.
+        frames = demo["frames"]
         if frames.dim() == 4:
             frames = frames.permute(0, 3, 1, 2)          # (N,3,H,W)
         keys = demo["keys"].float()                      # (N,2)
@@ -82,16 +84,22 @@ class BehavioralCloningTrainer:
             total, cnt = 0.0, 0
             for i in range(0, len(order), self.batch):
                 idx = order[i:i + self.batch]
-                frames = torch.stack([clips[j][0] for j in idx]).to(self.device)
-                plans = torch.stack([clips[j][1] for j in idx]).to(self.device)
+                if stop_event.is_set():
+                    break
+                frames = torch.stack([clips[j][0] for j in idx]).to(
+                    self.device, non_blocking=True).float().div_(255.0)
+                plans = torch.stack([clips[j][1] for j in idx]).to(
+                    self.device, non_blocking=True)
                 latent, _ = self.agent(frames)
                 loss = self.agent.policy.loss(latent, plans)
-                self.opt.zero_grad()
+                self.opt.zero_grad(set_to_none=True)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(self.params, 1.0)
                 self.opt.step()
                 total += loss.item() * len(idx)
                 cnt += len(idx)
+            if stop_event.is_set():
+                break
             epoch += 1
             print(f"[train] epoch {epoch} loss {total / max(cnt, 1):.4f}")
             if epoch % self.save_every == 0:
@@ -99,6 +107,8 @@ class BehavioralCloningTrainer:
             if max_epochs and epoch >= max_epochs:
                 break
         self.save()
+        # The same agent instance returns to inference after training stops.
+        self.agent.eval()
 
     def save(self):
         os.makedirs(os.path.dirname(self.checkpoint) or ".", exist_ok=True)
