@@ -50,9 +50,8 @@ control:
   scrcpy_server: null
   keyboard_mode: sdk
   hotkeys:
-    record: f5
-    train: f6
     play: f9
+    auto: f7
     reset: f8
     stop: f10
   record: true
@@ -61,6 +60,34 @@ control:
 dataset:
   dir: datasets/demos
   compress_jpeg: true
+
+automation:
+  enabled: false                 # Disabled until OCR and tap positions are calibrated
+  allow_untrained_agent: false   # Safety gate; leave false until v3 policy is ready
+  languages: rus+eng
+  tesseract_cmd: "C:\\Program Files\\Tesseract-OCR\\tesseract.exe"
+  embedding_model: models/embeddinggemma-2  # Local EmbeddingGemma 2 text+vision model
+  stable_frames: 2
+  ocr_interval_sec: 0.5
+  tap_cooldown_sec: 2.0
+  garage_settle_sec: 0.5
+  results_settle_sec: 1.0
+  agent_start_delay_sec: 1.0
+  transition_timeout_sec: 15.0
+  results_timeout_sec: 45.0
+  start_x: 0.88
+  start_y: 0.88
+  repeat_x: 0.10
+  repeat_y: 0.88
+
+evolution:
+  population_size: 8
+  elite_count: 2
+  mutation_sigma: 0.08
+  mutation_decay: 0.995
+  seed: 42
+  coin_weight: 2.0
+  crash_penalty_fraction: 0.02
 
 android:
   adb_timeout_sec: 5

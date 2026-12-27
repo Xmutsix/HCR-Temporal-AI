@@ -19,21 +19,21 @@ control socket** (low latency, proper holds). ADB `input keyevent` is kept only
 as a debug fallback (it can only tap, not hold). All keys are configurable in
 `config/default.yaml` under `control:`.
 
-## Modes and hotkeys
-All control comes from the **PC keyboard** — your key presses are sent to the
-phone and (in RECORD mode) recorded as training labels. Each mode is a toggle:
-press the key again to stop. Keys are configurable in `config/default.yaml`.
+## Modes and hotkeys (v3)
 
-| Key | Mode        | What it does |
-|-----|-------------|--------------|
-| F5  | RECORD      | Your play is sent to the phone **and** saved as `(frame, keystate)` demos under `datasets/demos/`. Press again to stop and save. |
-| F6  | TRAIN       | Behavioral-cloning training on the demos, on GPU. Press again to stop — weights are saved. |
-| F9  | PLAY        | The agent drives the phone autonomously (and keeps recording, so its runs become more training data). |
-| F8  | reset       | Forget the previous run / clear the current recording. |
-| F10 | stop        | Quit the process. |
+The v3 workflow no longer exposes the old RECORD -> TRAIN behavioral-cloning
+sequence. Each key is a toggle; keys are configurable in `config/default.yaml`.
 
-You can record several times, train, play, then record and train again — training
-resumes from the last saved checkpoint, so the agent improves gradually.
+| Key | Mode | What it does |
+|---|---|---|
+| F7 | AUTO | Recognizes game screens, starts races, drives with the current agent, records results and repeats. Requires OCR calibration and `automation.enabled: true`. |
+| F9 | PLAY | Manually starts one autonomous gameplay session without automatic garage/results navigation. |
+| F8 | reset | Resets the agent's temporal memory. |
+| F10 | stop | Quits the process. |
+
+The old demo recorder and behavioral-cloning code remains in the repository
+temporarily for checkpoint/data compatibility, but is not part of the v3
+hotkey workflow.
 
 ## Keyboard injection (scrcpy)
 Control is sent from the PC keyboard, so the game on the phone receives your key
@@ -186,3 +186,41 @@ sends the 4-byte codec id followed by the initial 12-byte SESSION packet with
 the actual video dimensions. The 12-byte SESSION packet is distinct from the
 12-byte media-frame header. The
 configured video bitrate is 10 Mbps by default.
+
+
+## EmbeddingGemma 2 (local image embeddings)
+
+The Visual Detector Editor's `embedding` mode uses Google's real EmbeddingGemma 2 image encoder. The project loads the text+vision configuration and disables the unused audio encoder. Model weights are not committed to Git.
+
+1. Run `INSTALL_EMBEDDINGGEMMA.bat` to install optional Sentence Transformers image support. The installer does not explicitly reinstall PyTorch.
+2. Run `DOWNLOAD_EMBEDDINGGEMMA.bat`. It downloads/resumes the Hugging Face model into `models/embeddinggemma-2` (about 1.5 GB).
+3. Run `RUN_VISION_EDITOR.bat`, select a region, choose `embedding`, and save its reference.
+4. Test the same region. The model loads lazily on the first embedding operation, uses BF16 when CUDA supports it and FP32 otherwise; FP16 is deliberately not used. Once downloaded, inference is local/offline.
+
+The editor stores a normalized 768-dimensional reference vector per ROI in `config/vision_regions.json`. These are semantic similarity scores, not calibrated probabilities. Image Matching remains a useful fast detector for stable buttons. EmbeddingGemma 2 is not yet a real-time runtime gate for automatic taps; that integration is separate.
+
+Official model: https://huggingface.co/google/embeddinggemma-2. Google documents Sentence Transformers 6.1.0+, image input via `model.encode({"image": image})`, audio encoder disabling via `config_kwargs={"audio_config": None}`, and BF16/FP32 precision (not FP16).
+
+## Visual Detector Editor
+
+Launch the separate desktop calibration window with `python main.py --vision-editor --no-dry-run`. It previews the connected phone, lets you draw normalized ROIs, save image/embedding references, and test OCR inside selected crops. See `VISUAL_DETECTOR_EDITOR.md`. The editor is read-only and never taps the phone.
+
+## Automatic sessions and evolutionary v3
+
+The `evolutionary-agent-v3` branch adds F7 automatic game-session orchestration.
+It uses OCR to recognize the garage, gameplay, crash/fuel terminal states and
+the results panel. Start and Repeat taps are state-gated; the crash overlay and
+revive prompt are never tapped. The agent waits one second after gameplay is
+confirmed. Episode distance, coins and terminal reason are written to
+`evolution/episodes.jsonl`.
+
+See [AUTO_MODE.md](AUTO_MODE.md) for Tesseract installation, coordinate
+calibration and safety instructions. Auto mode is disabled by default until
+OCR and tap positions are checked on the actual phone.
+
+The branch also adds `hcr_ai/evolution.py`, a reproducible elitist evolution
+strategy for a compact controller genome, plus unit tests for the session
+state machine and selection. This engine is not yet connected to the legacy
+Transformer's weights. The next stage is the full-frame CNN + GRU policy and
+its integration with the evolution loop. No on-device validation has been
+performed yet.

@@ -17,6 +17,7 @@ from __future__ import annotations
 import threading
 import time
 import datetime
+import json
 from enum import Enum
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from . import listener as listener_mod
 from .training import BehavioralCloningTrainer
 from .checkpoint import load_checkpoint
 from .video import ScrcpyVideoStream
+from .session import GameSessionManager
 
 
 class Mode(Enum):
@@ -39,6 +41,7 @@ class Mode(Enum):
     RECORD = "record"
     TRAIN = "train"
     PLAY = "play"
+    AUTO = "auto"
 
 
 def plan_transition(current, target, record_in_active):
@@ -50,7 +53,7 @@ def plan_transition(current, target, record_in_active):
         "save_recorder": current in (Mode.RECORD, Mode.PLAY),
         "new_recorder": target in (Mode.RECORD, Mode.PLAY)
         and (target == Mode.RECORD or record_in_active),
-        "reset_agent": target == Mode.PLAY,
+        "reset_agent": target in (Mode.PLAY, Mode.AUTO),
         "start_training": target == Mode.TRAIN and current != Mode.TRAIN,
         "stop_training": current == Mode.TRAIN and target != Mode.TRAIN,
     }
@@ -102,6 +105,7 @@ class App:
         if not dry:
             self.adb.check()
         self.agent = HCRTemporalAgent(cfg)
+        self.checkpoint_loaded = False
         ckpt = cfg["learning"].get("checkpoint")
         if ckpt and (Path(ckpt).exists() or Path(str(ckpt) + ".tmp").exists() or Path(str(ckpt) + ".bak").exists()):
             payload, loaded_path, load_error = load_checkpoint(ckpt, map_location=device)
@@ -111,6 +115,7 @@ class App:
                 weights = payload["model_state"] if (
                     isinstance(payload, dict) and "model_state" in payload) else payload
                 self.agent.load_state_dict(weights)
+                self.checkpoint_loaded = True
                 print(f"[init] loaded weights <- {loaded_path}")
             else:
                 print("[checkpoint] WARNING: no valid checkpoint or backup was found.")
@@ -152,12 +157,14 @@ class App:
         # decoupled from the slow screenshot/inference loop. _latest_policy_state
         # is written by step() in PLAY so the pump can forward the agent's plan.
         self._latest_policy_state = KeyState()
+        self.session_manager = GameSessionManager(cfg.get("automation", {}))
+        self._auto_terminal_reason = "unknown"
         self._control_thread = None
 
     # -- mode machine -------------------------------------------------------
     def _mode_for(self, name):
         return {"record": Mode.RECORD, "train": Mode.TRAIN,
-                "play": Mode.PLAY}[name]
+                "play": Mode.PLAY, "auto": Mode.AUTO}[name]
 
     def toggle(self, name):
         target = Mode.IDLE if self.mode == self._mode_for(name) else self._mode_for(name)
@@ -165,6 +172,14 @@ class App:
 
     def _apply(self, target):
         with self.lock:
+            if target == Mode.AUTO and (self.dry or not self.cfg.get("automation", {}).get("enabled", False)):
+                print("[auto] disabled: enable automation in config and launch with --no-dry-run after OCR calibration.")
+                return
+            if (target == Mode.AUTO and not self.checkpoint_loaded
+                    and not self.cfg.get("automation", {}).get("allow_untrained_agent", False)):
+                print("[auto] disabled: no valid model checkpoint was loaded. "
+                      "Do not run an untrained legacy policy; complete the v3 policy/evolution stage first.")
+                return
             if target == self.mode:
                 return
             p = plan_transition(self.mode, target, self.record_in_active)
@@ -177,6 +192,10 @@ class App:
                 return
             if p["reset_agent"]:
                 self.agent.reset()
+                self._latest_policy_state = KeyState()
+                if target == Mode.AUTO:
+                    self.session_manager.resume()
+                    self._auto_terminal_reason = "unknown"
             if p["new_recorder"] and not self.no_record:
                 # Discard idle frames so a new demo never inherits stale images.
                 if self.video_stream is not None:
@@ -239,7 +258,7 @@ class App:
             self.toggle(name)
 
         hotkeys = {k: self.cfg["control"]["hotkeys"][k]
-                   for k in ("record", "train", "play", "reset", "stop")}
+                   for k in ("play", "auto", "reset", "stop")}
         self.listener = listener_mod.PcKeyListener(
             self.cfg["control"]["gas_key"], self.cfg["control"]["brake_key"],
             hotkeys, on_hotkey)
@@ -286,6 +305,63 @@ class App:
                     self.recorder.add(tensor_to_rgb_uint8(x), state.tuple())
         return result, state
 
+
+    def _auto_step(self):
+        """One autonomous session-manager tick; UI clicks are state-gated."""
+        if self.video_stream is not None:
+            packet = self.video_stream.read_latest(timeout=2.0)
+            frame = packet.image_bgr
+        else:
+            frame = self.adb.screenshot()
+
+        command = self.session_manager.observe(frame)
+        self._latest_policy_state = KeyState()
+        if command.phase.value == "running" and command.reason == "race started; one-second warmup":
+            self.agent.reset()
+            self._auto_terminal_reason = "unknown"
+        if command.reason in ("crashed", "out_of_fuel"):
+            self._auto_terminal_reason = command.reason
+
+        if command.action == "tap_start":
+            x = float(self.cfg["automation"].get("start_x", 0.88))
+            y = float(self.cfg["automation"].get("start_y", 0.88))
+            self.adb.tap_normalized(x, y, frame.shape[1], frame.shape[0])
+            print(f"[auto] tap START at ({x:.3f},{y:.3f})")
+        elif command.action == "tap_repeat":
+            x = float(self.cfg["automation"].get("repeat_x", 0.10))
+            y = float(self.cfg["automation"].get("repeat_y", 0.88))
+            self.adb.tap_normalized(x, y, frame.shape[1], frame.shape[0])
+            print(f"[auto] tap REPEAT at ({x:.3f},{y:.3f})")
+        elif command.action == "drive":
+            x = preprocess(frame, self.w, self.h, self.resize_mode, self.device)
+            with torch.inference_mode():
+                result = self.agent.act(x)
+            self._latest_policy_state = actions_to_keystate(result["actions"], self.threshold)
+            scores = result["actions"][0]
+            print(f"[auto] episode={self.session_manager._episode} "
+                  f"gas={int(self._latest_policy_state.gas)} "
+                  f"brake={int(self._latest_policy_state.brake)} "
+                  f"p=({float(scores[0,0]):.3f},{float(scores[0,1]):.3f})")
+        elif command.action == "episode_done":
+            obs = command.observation
+            record = {
+                "episode": self.session_manager._episode,
+                "distance_m": obs.distance_m if obs else None,
+                "coins": obs.coins if obs else None,
+                "terminal_reason": self._auto_terminal_reason,
+                "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
+            }
+            Path("evolution").mkdir(parents=True, exist_ok=True)
+            with open("evolution/episodes.jsonl", "a", encoding="utf-8") as stream:
+                stream.write(json.dumps(record, ensure_ascii=False) + chr(10))
+            print(f"[auto] EPISODE DONE distance={record['distance_m']}m "
+                  f"coins={record['coins']} reason={self._auto_terminal_reason}")
+        elif command.action == "neutral":
+            self._latest_policy_state = KeyState()
+
+        if command.action not in ("wait", "drive"):
+            print(f"[auto] phase={command.phase.value} action={command.action}: {command.reason}")
+
     def _control_pump(self):
         """Forward the PC keyboard (or, in PLAY, the agent's policy) to the phone
         at ~50 Hz, independent of the slow screenshot/inference loop.
@@ -311,7 +387,7 @@ class App:
                             print(f"[control] live: gas={int(state.gas)} "
                                   f"brake={int(state.brake)} -> NOT delivered "
                                   f"(control reconnecting...)")
-                elif self.mode == Mode.PLAY:
+                elif self.mode in (Mode.PLAY, Mode.AUTO):
                     self.controller.apply(self._latest_policy_state)
             except OSError:
                 pass
@@ -328,8 +404,14 @@ class App:
         n = 0
         try:
             while not self.stop_event.is_set():
-                if self.mode in (Mode.RECORD, Mode.PLAY):
+                if self.mode in (Mode.RECORD, Mode.PLAY, Mode.AUTO):
                     try:
+                        if self.mode == Mode.AUTO:
+                            self._auto_step()
+                            n += 1
+                            if once or (end and time.time() >= end):
+                                break
+                            continue
                         res, state = self.step()
                     except Exception as exc:  # keep the loop alive on a bad frame
                         print(f"[warn] frame error: {exc}")

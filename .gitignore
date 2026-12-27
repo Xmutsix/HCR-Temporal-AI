@@ -28,3 +28,8 @@ Thumbs.db
 checkpoints/
 datasets/
 logs/
+
+# Local multimodal model weights and calibrated ROI references
+models/
+vision_templates/
+config/vision_regions.json

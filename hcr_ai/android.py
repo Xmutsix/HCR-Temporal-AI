@@ -29,6 +29,44 @@ class ADBBridge:
             raise RuntimeError("Could not decode Android screenshot")
         return frame
 
+    def tap(self, x, y):
+        """Tap an absolute screen pixel through Android input."""
+        x, y = int(x), int(y)
+        if x < 0 or y < 0:
+            raise ValueError("tap coordinates must be non-negative")
+        subprocess.run(self._base() + ["shell", "input", "tap", str(x), str(y)],
+                       check=True, capture_output=True, timeout=self.timeout)
+
+    def tap_normalized(self, x, y, width, height):
+        """Tap normalized coordinates, converting stream pixels to device pixels.
+
+        scrcpy may downscale the video (for example 1280x590) while Android input
+        expects the phone's full logical display coordinates. Use wm size and
+        the observed frame aspect ratio to account for scaling and rotation.
+        """
+        if not (0.0 <= float(x) <= 1.0 and 0.0 <= float(y) <= 1.0):
+            raise ValueError("normalized tap coordinates must be within [0, 1]")
+        fw, fh = int(width), int(height)
+        if fw <= 0 or fh <= 0:
+            raise ValueError("frame dimensions must be positive")
+        dw, dh = fw, fh
+        try:
+            output = self.shell("wm", "size")
+            import re
+            sizes = re.findall(r"(?:Physical|Override) size:\s*(\d+)x(\d+)", output)
+            if sizes:
+                dw, dh = map(int, sizes[-1])
+                # wm size can report the natural portrait orientation. Match
+                # the current stream orientation before mapping touch points.
+                if (dw > dh) != (fw > fh):
+                    dw, dh = dh, dw
+        except Exception:
+            # Fallback is the stream's own dimensions; calibration may be off
+            # on downscaled streams, but the operation remains bounded.
+            dw, dh = fw, fh
+        self.tap(round(float(x) * (dw - 1)),
+                 round(float(y) * (dh - 1)))
+
     def keyevent(self, keycode):
         """Send one key press+release (a tap). Use scrcpy for real key holds."""
         subprocess.run(self._base() + ["shell", "input", "keyevent", str(int(keycode))],
