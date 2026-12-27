@@ -13,3 +13,6 @@ Pillow>=12.0
 pynput>=1.7
 # PyAV decodes the persistent H.264 stream received from scrcpy.
 av>=12.0
+
+# Optional OCR wrapper for F7 automatic game-session recognition.
+pytesseract>=0.3.10
