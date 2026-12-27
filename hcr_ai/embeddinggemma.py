@@ -72,7 +72,7 @@ class EmbeddingGemmaImageEncoder:
 
     def similarity(self, image, reference):
         current = self.encode_image(image)
-        ref = np.asarray(reference, dtype=np.float32).reshape(-1)
+        ref = np.asarray(reference, dtype=np.float32).reshape(-1).copy()
         if ref.shape != (768,) or not np.isfinite(ref).all():
             raise ValueError("Reference embedding must be a finite 768-dimensional vector.")
         # encode_image normalizes output; normalize saved references defensively.
