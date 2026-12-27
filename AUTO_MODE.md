@@ -18,8 +18,9 @@ The `evolutionary-agent-v3` branch adds an F7 automatic-session mode.
 2. Install Tesseract OCR for Windows and the Russian + English language packs.
 3. Set `automation.tesseract_cmd` in `config/default.yaml` to the actual `tesseract.exe` path.
 4. Start the game in the garage, connect the phone, and verify ADB/scrcpy.
-5. Keep `automation.enabled: false` until you have calibrated the tap coordinates and checked OCR output. After calibration, set it to `true`.
-6. Start with `START_HCR.bat`, then press F7. Use F10 to stop.
+5. Test recognition without clicking: `python main.py --inspect-screen --no-dry-run`. Confirm that garage, gameplay and results are classified correctly and that distance/coins are read.
+6. Keep `automation.enabled: false` until you have calibrated the tap coordinates and checked OCR output. After calibration, set it to `true`.
+7. Start with `START_HCR.bat`, then press F7. Use F10 to stop.
 
 Default normalized button positions are based on the supplied 16:9 screenshots:
 - Start: (0.88, 0.88)
