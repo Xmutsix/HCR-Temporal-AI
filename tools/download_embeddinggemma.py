@@ -7,13 +7,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MODEL_ID = "google/embeddinggemma-2"
 DEFAULT_DIR = ROOT / "models" / "embeddinggemma-2"
-REQUIRED = ("config.json", "model.safetensors", "modules.json",
-            "config_sentence_transformers.json", "tokenizer.json")
+REQUIRED = (
+    "config.json", "model.safetensors", "modules.json",
+    "config_sentence_transformers.json", "tokenizer.json",
+    "tokenizer.model", "preprocessor_config.json", "processor_config.json",
+    "1_Pooling/config.json", "2_Normalize/config.json",
+)
 
 def main():
     parser = argparse.ArgumentParser(description="Download Google EmbeddingGemma 2 locally.")
     parser.add_argument("--target", type=Path, default=DEFAULT_DIR)
-    parser.add_argument("--force", action="store_true", help="re-download missing/partial files")
     args = parser.parse_args()
     target = args.target if args.target.is_absolute() else ROOT / args.target
     target.mkdir(parents=True, exist_ok=True)
@@ -29,7 +32,6 @@ def main():
     snapshot_download(
         repo_id=MODEL_ID,
         local_dir=str(target),
-        resume_download=True,
         max_workers=4,
     )
     missing = [name for name in REQUIRED if not (target / name).is_file()]
