@@ -41,6 +41,8 @@ def main():
     parser.add_argument("--backend", choices=["scrcpy", "adb", "null"], default=None,
                         help="override control.backend from config")
     parser.add_argument("--seconds", type=float, default=None)
+    parser.add_argument("--inspect-screen", action="store_true",
+                        help="OCR one live phone screenshot and print detected game state; no taps")
     parser.add_argument("--test-control", action="store_true",
                         help="send GAS/BRAKE to the phone for a few seconds to verify "
                              "key injection works, then exit (no recording/training)")
@@ -76,6 +78,19 @@ def main():
         print("[test-control] done. If the car reacted on the phone, injection works;\n"
               "             if not, the game may need different keycodes "
               "(control.gas_keycode/brake_keycode).")
+        return
+
+    if args.inspect_screen:
+        from hcr_ai.android import ADBBridge
+        from hcr_ai.session import GameScreenRecognizer
+        adb = ADBBridge(cfg["runtime"].get("adb_serial"),
+                        cfg["android"]["adb_timeout_sec"])
+        adb.check()
+        observation = GameScreenRecognizer(cfg.get("automation", {})).classify(adb.screenshot())
+        print("[screen] state:", observation.screen.value)
+        print("[screen] distance_m:", observation.distance_m)
+        print("[screen] coins:", observation.coins)
+        print("[screen] OCR:", observation.text)
         return
 
     app = App(cfg, device, dry=dry, no_record=args.no_record)
