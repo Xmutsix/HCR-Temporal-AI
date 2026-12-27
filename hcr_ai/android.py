@@ -53,7 +53,7 @@ class ADBBridge:
         try:
             output = self.shell("wm", "size")
             import re
-            sizes = re.findall(r"(?:Physical|Override) size:\\s*(\\d+)x(\\d+)", output)
+            sizes = re.findall(r"(?:Physical|Override) size:\s*(\d+)x(\d+)", output)
             if sizes:
                 dw, dh = map(int, sizes[-1])
                 # wm size can report the natural portrait orientation. Match
