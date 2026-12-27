@@ -32,19 +32,16 @@ class RegionStore:
 
 class HybridRegionDetector:
     def __init__(self, tesseract_cmd=None, embedding_model=None):
-        self.tesseract_cmd, self.embedding_model, self._embedder = tesseract_cmd, embedding_model, None
+        self.tesseract_cmd, self.embedding_model = tesseract_cmd, embedding_model
+        self._embedding_encoder = None
     def _embedding(self, crop):
-        try:
-            from sentence_transformers import SentenceTransformer
-        except ImportError as exc:
-            raise RuntimeError("Embedding needs sentence-transformers with image support.") from exc
-        if self._embedder is None:
-            if not self.embedding_model:
-                raise RuntimeError("Set automation.embedding_model to a local model directory.")
-            self._embedder = SentenceTransformer(self.embedding_model)
-        pil = Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))
-        return np.asarray(self._embedder.encode([pil], convert_to_numpy=True,
-                                                 normalize_embeddings=True)[0], dtype=np.float32)
+        from .embeddinggemma import EmbeddingGemmaImageEncoder
+        if self._embedding_encoder is None:
+            self._embedding_encoder = EmbeddingGemmaImageEncoder(
+                self.embedding_model or "models/embeddinggemma-2"
+            )
+        rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
+        return self._embedding_encoder.encode_image(rgb)
     def score(self, crop, region):
         mode = region.get("detector", "image")
         if mode == "image":
@@ -58,10 +55,13 @@ class HybridRegionDetector:
                 crop = cv2.resize(crop, (template.shape[1], template.shape[0]))
             return float(np.clip(cv2.matchTemplate(crop, template, cv2.TM_CCOEFF_NORMED)[0, 0], 0, 1))
         if mode == "embedding":
-            if "embedding" not in region: raise RuntimeError("Save an embedding reference first.")
+            if "embedding" not in region: raise RuntimeError("Save an EmbeddingGemma 2 reference first.")
             current = self._embedding(crop)
-            ref = np.asarray(region["embedding"], dtype=np.float32)
-            return float(np.dot(current, ref) / (np.linalg.norm(current)*np.linalg.norm(ref)+1e-8))
+            ref = np.asarray(region["embedding"], dtype=np.float32).reshape(-1)
+            if ref.shape != current.shape or not np.isfinite(ref).all():
+                raise RuntimeError("Saved embedding is invalid or was created by another model.")
+            ref /= max(float(np.linalg.norm(ref)), 1e-12)
+            return float(np.clip(np.dot(current, ref), -1.0, 1.0))
         if mode == "ocr":
             try: import pytesseract
             except ImportError as exc: raise RuntimeError("Install pytesseract.") from exc
@@ -83,6 +83,8 @@ class HybridRegionDetector:
             region["template"] = str(path.relative_to(ROOT))
         elif mode == "embedding":
             region["embedding"] = self._embedding(crop).tolist()
+            region["embedding_model"] = "google/embeddinggemma-2"
+            region["embedding_dimensions"] = 768
         else:
             raise RuntimeError("OCR uses expected_text; it does not need an image reference.")
 
