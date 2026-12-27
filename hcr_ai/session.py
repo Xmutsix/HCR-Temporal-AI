@@ -129,7 +129,10 @@ class GameSessionManager:
         self.phase = SessionPhase.WAITING
         self._candidate = Screen.UNKNOWN
         self._candidate_count = 0
-        self._last_action_at = 0.0
+        self._last_ocr_at = 0.0
+        self._last_tap_at = -1e9
+        self._stable_screen = Screen.UNKNOWN
+        self._new_observation = False
         self._phase_at = self.clock()
         self._start_attempts = 0
         self._episode = 0
@@ -151,14 +154,17 @@ class GameSessionManager:
     def observe(self, frame) -> SessionCommand:
         now = self.clock()
         interval = float(self.config.get("ocr_interval_sec", 0.5))
-        if self._last_observation is None or now - self._last_action_at >= interval:
+        self._new_observation = (self._last_observation is None
+                                 or now - self._last_ocr_at >= interval)
+        if self._new_observation:
             observation = self.recognizer.classify(frame)
             self._last_observation = observation
-            self._last_action_at = now
+            self._last_ocr_at = now
+            if self._stable(observation):
+                self._stable_screen = observation.screen
         else:
             observation = self._last_observation
-
-        stable = self._stable(observation)
+        stable = self._stable_screen == observation.screen
         if not stable:
             return self._command("neutral" if self.phase in (
                 SessionPhase.STARTING, SessionPhase.WAIT_RESULTS,
@@ -169,10 +175,11 @@ class GameSessionManager:
         if self.phase in (SessionPhase.WAITING, SessionPhase.RESTARTING):
             if observation.screen == Screen.GARAGE:
                 if now - self._phase_at >= float(self.config.get("garage_settle_sec", 0.5)):
-                    if now - self._last_action_at >= cooldown:
+                    if now - self._last_tap_at >= cooldown:
                         self.phase = SessionPhase.STARTING
                         self._phase_at = now
                         self._start_attempts += 1
+                        self._last_tap_at = now
                         return self._command("tap_start", observation, "garage confirmed")
             elif observation.screen in (Screen.RUNNING, Screen.CRASHED, Screen.OUT_OF_FUEL, Screen.RESULTS):
                 return self._command("neutral", observation, "unexpected screen; refusing UI input")
@@ -229,6 +236,7 @@ class GameSessionManager:
                 if observation.screen == Screen.RESULTS:
                     self.phase = SessionPhase.RESTARTING
                     self._phase_at = now
+                    self._last_tap_at = now
                     return self._command("tap_repeat", observation, "results confirmed")
             return self._command("wait", observation, "waiting before repeat")
 
@@ -243,4 +251,7 @@ class GameSessionManager:
         self._candidate = Screen.UNKNOWN
         self._candidate_count = 0
         self._last_observation = None
+        self._last_ocr_at = 0.0
+        self._stable_screen = Screen.UNKNOWN
+        self._last_tap_at = -1e9
         self._start_attempts = 0
