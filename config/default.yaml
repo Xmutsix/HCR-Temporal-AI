@@ -63,6 +63,7 @@ dataset:
 
 automation:
   enabled: false                 # Disabled until OCR and tap positions are calibrated
+  allow_untrained_agent: false   # Safety gate; leave false until v3 policy is ready
   languages: rus+eng
   tesseract_cmd: null             # e.g. C:\\Program Files\\Tesseract-OCR\\tesseract.exe
   stable_frames: 2
