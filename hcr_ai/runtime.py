@@ -105,6 +105,7 @@ class App:
         if not dry:
             self.adb.check()
         self.agent = HCRTemporalAgent(cfg)
+        self.checkpoint_loaded = False
         ckpt = cfg["learning"].get("checkpoint")
         if ckpt and (Path(ckpt).exists() or Path(str(ckpt) + ".tmp").exists() or Path(str(ckpt) + ".bak").exists()):
             payload, loaded_path, load_error = load_checkpoint(ckpt, map_location=device)
@@ -114,6 +115,7 @@ class App:
                 weights = payload["model_state"] if (
                     isinstance(payload, dict) and "model_state" in payload) else payload
                 self.agent.load_state_dict(weights)
+                self.checkpoint_loaded = True
                 print(f"[init] loaded weights <- {loaded_path}")
             else:
                 print("[checkpoint] WARNING: no valid checkpoint or backup was found.")
@@ -172,6 +174,11 @@ class App:
         with self.lock:
             if target == Mode.AUTO and (self.dry or not self.cfg.get("automation", {}).get("enabled", False)):
                 print("[auto] disabled: enable automation in config and launch with --no-dry-run after OCR calibration.")
+                return
+            if (target == Mode.AUTO and not self.checkpoint_loaded
+                    and not self.cfg.get("automation", {}).get("allow_untrained_agent", False)):
+                print("[auto] disabled: no valid model checkpoint was loaded. "
+                      "Do not run an untrained legacy policy; complete the v3 policy/evolution stage first.")
                 return
             if target == self.mode:
                 return
