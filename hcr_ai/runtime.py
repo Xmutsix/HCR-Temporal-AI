@@ -251,7 +251,7 @@ class App:
             self.toggle(name)
 
         hotkeys = {k: self.cfg["control"]["hotkeys"][k]
-                   for k in ("record", "train", "play", "auto", "reset", "stop")}
+                   for k in ("play", "auto", "reset", "stop")}
         self.listener = listener_mod.PcKeyListener(
             self.cfg["control"]["gas_key"], self.cfg["control"]["brake_key"],
             hotkeys, on_hotkey)
