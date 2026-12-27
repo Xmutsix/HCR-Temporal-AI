@@ -188,6 +188,19 @@ the actual video dimensions. The 12-byte SESSION packet is distinct from the
 configured video bitrate is 10 Mbps by default.
 
 
+## EmbeddingGemma 2 (local image embeddings)
+
+The Visual Detector Editor's `embedding` mode uses Google's real EmbeddingGemma 2 image encoder. The project loads the text+vision configuration and disables the unused audio encoder. Model weights are not committed to Git.
+
+1. Run `INSTALL_EMBEDDINGGEMMA.bat` to install optional Sentence Transformers image support. The installer does not explicitly reinstall PyTorch.
+2. Run `DOWNLOAD_EMBEDDINGGEMMA.bat`. It downloads/resumes the Hugging Face model into `models/embeddinggemma-2` (about 1.5 GB).
+3. Run `RUN_VISION_EDITOR.bat`, select a region, choose `embedding`, and save its reference.
+4. Test the same region. The model loads lazily on the first embedding operation, uses BF16 when CUDA supports it and FP32 otherwise; FP16 is deliberately not used. Once downloaded, inference is local/offline.
+
+The editor stores a normalized 768-dimensional reference vector per ROI in `config/vision_regions.json`. These are semantic similarity scores, not calibrated probabilities. Image Matching remains a useful fast detector for stable buttons. EmbeddingGemma 2 is not yet a real-time runtime gate for automatic taps; that integration is separate.
+
+Official model: https://huggingface.co/google/embeddinggemma-2. Google documents Sentence Transformers 6.1.0+, image input via `model.encode({"image": image})`, audio encoder disabling via `config_kwargs={"audio_config": None}`, and BF16/FP32 precision (not FP16).
+
 ## Visual Detector Editor
 
 Launch the separate desktop calibration window with `python main.py --vision-editor --no-dry-run`. It previews the connected phone, lets you draw normalized ROIs, save image/embedding references, and test OCR inside selected crops. See `VISUAL_DETECTOR_EDITOR.md`. The editor is read-only and never taps the phone.
