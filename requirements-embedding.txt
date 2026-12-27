@@ -1,0 +1,5 @@
+# Optional EmbeddingGemma 2 image-embedding stack.
+# Intentionally separate from requirements.txt to avoid changing the working CUDA/PyTorch install.
+sentence-transformers[image]>=6.1.0
+transformers>=5.0.0
+huggingface_hub>=0.34.0
