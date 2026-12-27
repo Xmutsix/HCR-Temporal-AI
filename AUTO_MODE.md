@@ -19,7 +19,7 @@ The `evolutionary-agent-v3` branch adds an F7 automatic-session mode.
 3. Set `automation.tesseract_cmd` in `config/default.yaml` to the actual `tesseract.exe` path.
 4. Start the game in the garage, connect the phone, and verify ADB/scrcpy.
 5. Test recognition without clicking: `python main.py --inspect-screen --no-dry-run`. Confirm that garage, gameplay and results are classified correctly and that distance/coins are read.
-6. Keep `automation.enabled: false` until you have calibrated the tap coordinates and checked OCR output. After calibration, set it to `true`.
+6. Keep `automation.enabled: false` until you have calibrated the tap coordinates and checked OCR output. After calibration, set it to `true`. A valid agent checkpoint is also required; `automation.allow_untrained_agent` defaults to `false` so the legacy randomly initialized policy cannot drive the phone.
 7. Start with `START_HCR.bat`, then press F7. Use F10 to stop.
 
 Default normalized button positions are based on the supplied 16:9 screenshots:
@@ -30,7 +30,7 @@ These are calibration defaults, not guaranteed coordinates. Check them against t
 
 ## Evolution foundation
 
-`hcr_ai/evolution.py` contains a reproducible rank-based evolution strategy for a compact controller genome. It preserves elites and mutates children, and refuses to advance a generation until all candidates have completed an episode. It is not yet wired to the existing Transformer weights; the current F7 mode is an automation and episode-collection milestone. The next stage replaces the foveated imitation-learning agent with a compact full-frame CNN + GRU policy and connects its controller genome to this evolution engine.
+`hcr_ai/evolution.py` contains a reproducible rank-based evolution strategy for a compact controller genome. It preserves elites and mutates children, and refuses to advance a generation until all candidates have completed an episode. It is not yet wired to the existing Transformer weights; the current F7 mode is an automation and episode-collection milestone. The next stage replaces the foveated imitation-learning agent with a compact full-frame CNN + GRU policy and connects its controller genome to this evolution engine. Until that is done, do not set `allow_untrained_agent: true` just to bypass the checkpoint guard.
 
 ## Known limitations
 
