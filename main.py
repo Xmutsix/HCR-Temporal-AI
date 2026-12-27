@@ -30,7 +30,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="config/default.yaml")
     parser.add_argument("--once", action="store_true")
-    parser.add_argument("--mode", choices=["record", "play"], default=None,
+    parser.add_argument("--mode", choices=["record", "play", "auto"], default=None,
                         help="start directly in this mode (headless/testing)")
     parser.add_argument("--dry-run", action="store_true",
                         help="force dry-run (no input sent, no listener)")
@@ -80,7 +80,7 @@ def main():
 
     app = App(cfg, device, dry=dry, no_record=args.no_record)
 
-    print("Hotkeys: F5 record | F6 train | F9 play | F8 reset | F10 stop "
+    print("Hotkeys: F5 record | F6 train | F7 auto | F9 play | F8 reset | F10 stop "
           f"(dry_run={dry})")
     print("In IDLE (just running) your PC keys are forwarded LIVE to the phone.\n"
           "Press F5 to also record demos. Use --test-control to verify injection.")
