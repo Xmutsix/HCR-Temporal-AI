@@ -29,6 +29,23 @@ class ADBBridge:
             raise RuntimeError("Could not decode Android screenshot")
         return frame
 
+    def tap(self, x, y):
+        """Tap an absolute screen pixel through Android input."""
+        x, y = int(x), int(y)
+        if x < 0 or y < 0:
+            raise ValueError("tap coordinates must be non-negative")
+        subprocess.run(self._base() + ["shell", "input", "tap", str(x), str(y)],
+                       check=True, capture_output=True, timeout=self.timeout)
+
+    def tap_normalized(self, x, y, width, height):
+        """Tap normalized [0,1] coordinates using the current frame dimensions."""
+        if not (0.0 <= float(x) <= 1.0 and 0.0 <= float(y) <= 1.0):
+            raise ValueError("normalized tap coordinates must be within [0, 1]")
+        if int(width) <= 0 or int(height) <= 0:
+            raise ValueError("screen dimensions must be positive")
+        self.tap(round(float(x) * (int(width) - 1)),
+                 round(float(y) * (int(height) - 1)))
+
     def keyevent(self, keycode):
         """Send one key press+release (a tap). Use scrcpy for real key holds."""
         subprocess.run(self._base() + ["shell", "input", "keyevent", str(int(keycode))],
