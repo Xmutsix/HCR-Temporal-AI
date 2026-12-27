@@ -49,6 +49,7 @@ class HybridRegionDetector:
         mode = region.get("detector", "image")
         if mode == "image":
             path = region.get("template")
+            if path and not Path(path).is_absolute(): path = ROOT / path
             if not path or not Path(path).is_file():
                 raise RuntimeError("Save a reference crop first.")
             template = cv2.imread(str(path), cv2.IMREAD_COLOR)
@@ -79,7 +80,7 @@ class HybridRegionDetector:
             TEMPLATE_DIR.mkdir(parents=True, exist_ok=True)
             path = TEMPLATE_DIR / f"{region['id']}.png"
             if not cv2.imwrite(str(path), crop): raise RuntimeError("Could not save template.")
-            region["template"] = str(path)
+            region["template"] = str(path.relative_to(ROOT))
         elif mode == "embedding":
             region["embedding"] = self._embedding(crop).tolist()
         else:
