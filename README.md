@@ -19,21 +19,21 @@ control socket** (low latency, proper holds). ADB `input keyevent` is kept only
 as a debug fallback (it can only tap, not hold). All keys are configurable in
 `config/default.yaml` under `control:`.
 
-## Modes and hotkeys
-All control comes from the **PC keyboard** — your key presses are sent to the
-phone and (in RECORD mode) recorded as training labels. Each mode is a toggle:
-press the key again to stop. Keys are configurable in `config/default.yaml`.
+## Modes and hotkeys (v3)
 
-| Key | Mode        | What it does |
-|-----|-------------|--------------|
-| F5  | RECORD      | Your play is sent to the phone **and** saved as `(frame, keystate)` demos under `datasets/demos/`. Press again to stop and save. |
-| F6  | TRAIN       | Behavioral-cloning training on the demos, on GPU. Press again to stop — weights are saved. |
-| F9  | PLAY        | The agent drives the phone autonomously (and keeps recording, so its runs become more training data). |
-| F8  | reset       | Forget the previous run / clear the current recording. |
-| F10 | stop        | Quit the process. |
+The v3 workflow no longer exposes the old RECORD -> TRAIN behavioral-cloning
+sequence. Each key is a toggle; keys are configurable in `config/default.yaml`.
 
-You can record several times, train, play, then record and train again — training
-resumes from the last saved checkpoint, so the agent improves gradually.
+| Key | Mode | What it does |
+|---|---|---|
+| F7 | AUTO | Recognizes game screens, starts races, drives with the current agent, records results and repeats. Requires OCR calibration and `automation.enabled: true`. |
+| F9 | PLAY | Manually starts one autonomous gameplay session without automatic garage/results navigation. |
+| F8 | reset | Resets the agent's temporal memory. |
+| F10 | stop | Quits the process. |
+
+The old demo recorder and behavioral-cloning code remains in the repository
+temporarily for checkpoint/data compatibility, but is not part of the v3
+hotkey workflow.
 
 ## Keyboard injection (scrcpy)
 Control is sent from the PC keyboard, so the game on the phone receives your key
