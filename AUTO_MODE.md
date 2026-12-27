@@ -1,52 +1,39 @@
-# Automatic sessions and evolutionary training
+# Automatic HCR2 sessions (v3)
 
-## Safety-first implementation
+The `evolutionary-agent-v3` branch adds an F7 automatic-session mode.
 
-The v3 branch adds a visual session state machine. It recognizes the garage,
-gameplay, crash/fuel terminal screens and the result screen. It only taps Start
-or Repeat after the corresponding screen has been stably recognized. It never
-blindly taps the "continue" overlay and never buys a revive. An unknown screen
-causes a neutral action or a pause.
+## Current behavior
 
-The recognizer uses Tesseract OCR. Install the Python wrapper:
+- Recognizes garage, gameplay, driver-crashed, out-of-fuel and result screens using OCR.
+- Taps Start only after the garage classification is stable.
+- Waits one second after gameplay is detected before allowing the policy to drive.
+- Releases gas/brake on terminal or uncertain states.
+- Waits for the results panel and records the recognized distance, coins and terminal reason to `evolution/episodes.jsonl`.
+- Taps Repeat only after the result screen is confirmed.
+- Never taps the crash overlay or revive button. If a transition times out, automation pauses for manual inspection.
 
-```powershell
-python -m pip install pytesseract
-```
+## Setup
 
-Install the Tesseract OCR Windows application separately and configure its
-executable path in `config/default.yaml` under `automation.tesseract_cmd`.
-The OCR language pack must include Russian and English (`rus+eng`). If the
-screen cannot be recognized, auto mode must remain paused; do not lower
-confidence thresholds just to force clicks.
+1. Install the Python OCR wrapper: `python -m pip install pytesseract`.
+2. Install Tesseract OCR for Windows and the Russian + English language packs.
+3. Set `automation.tesseract_cmd` in `config/default.yaml` to the actual `tesseract.exe` path.
+4. Start the game in the garage, connect the phone, and verify ADB/scrcpy.
+5. Keep `automation.enabled: false` until you have calibrated the tap coordinates and checked OCR output. After calibration, set it to `true`.
+6. Start with `START_HCR.bat`, then press F7. Use F10 to stop.
 
-## Session flow
+Default normalized button positions are based on the supplied 16:9 screenshots:
+- Start: (0.88, 0.88)
+- Repeat: (0.10, 0.88)
 
-`WAITING -> STARTING -> RUNNING -> WAIT_RESULTS -> RESULTS -> RESTARTING`
+These are calibration defaults, not guaranteed coordinates. Check them against the actual device display before enabling taps. The first run should be supervised.
 
-- Start is tapped only in the garage.
-- The policy starts one second after gameplay is confirmed.
-- Crash and out-of-fuel end the episode.
-- Results are read from the summary screen.
-- Repeat is tapped only after the results screen is confirmed.
-- The manager never taps the revive/continue prompt.
+## Evolution foundation
 
-## Evolution
+`hcr_ai/evolution.py` contains a reproducible rank-based evolution strategy for a compact controller genome. It preserves elites and mutates children, and refuses to advance a generation until all candidates have completed an episode. It is not yet wired to the existing Transformer weights; the current F7 mode is an automation and episode-collection milestone. The next stage replaces the foveated imitation-learning agent with a compact full-frame CNN + GRU policy and connects its controller genome to this evolution engine.
 
-`hcr_ai/evolution.py` provides a reproducible rank-based evolutionary strategy
-for a compact controller genome. Distance dominates fitness; coins are a small
-secondary objective. Crash is logged and receives only a capped penalty so a
-long successful run is not discarded merely because it eventually crashed.
-Every candidate must complete an episode before selection.
+## Known limitations
 
-This is the evolution engine foundation, not yet a claim that the current
-Transformer policy has been connected to the genome. The visual encoder and
-temporal policy integration is the next implementation stage.
-
-## Important calibration
-
-The Start and Repeat tap locations are normalized coordinates and depend on
-the device's aspect ratio and UI layout. Before enabling automatic taps, verify
-them against the actual phone screenshot. The OCR classifier must also be
-validated on real captures of every state. Keep automatic mode disabled until
-those checks are complete.
+- OCR has not yet been calibrated against live frames from the target phone.
+- Distance/coin OCR may return `null` when text is missed. Such an episode must be marked invalid for fitness selection rather than assigned a fabricated score.
+- This branch has not been executed on the user's Windows/Android device. Do not treat the first automated runs as unattended until the state recognizer and tap positions have been verified.
+- Keep the existing checkpoints and demo folders; this branch does not delete them.
