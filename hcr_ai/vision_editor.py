@@ -116,7 +116,7 @@ class VisualDetectorEditor:
         self.listbox = tk.Listbox(right, height=12, exportselection=False); self.listbox.pack(fill="x", pady=6)
         self.listbox.bind("<<ListboxSelect>>", self._select)
         self.name = tk.StringVar(value="start_button"); self.kind = tk.StringVar(value="image")
-        self.threshold = tk.DoubleVar(value=0.88); self.expected = tk.StringVar()
+        self.threshold = tk.DoubleVar(value=0.88); self.expected = tk.StringVar(); self.language = tk.StringVar(value="eng")
         ttk.Label(right,text="Name").pack(anchor="w"); ttk.Entry(right,textvariable=self.name).pack(fill="x",pady=(0,6))
         ttk.Label(right,text="Detector").pack(anchor="w")
         ttk.Combobox(right,textvariable=self.kind,state="readonly",values=("image","embedding","ocr")).pack(fill="x",pady=(0,6))
@@ -124,7 +124,9 @@ class VisualDetectorEditor:
         ttk.Scale(right,from_=0.5,to=1.0,variable=self.threshold,orient="horizontal").pack(fill="x")
         ttk.Label(right,textvariable=self.threshold).pack(anchor="e")
         ttk.Label(right,text="Expected OCR text").pack(anchor="w")
-        ttk.Entry(right,textvariable=self.expected).pack(fill="x",pady=(0,8))
+        ttk.Entry(right,textvariable=self.expected).pack(fill="x",pady=(0,6))
+        ttk.Label(right,text="OCR language").pack(anchor="w")
+        ttk.Combobox(right,textvariable=self.language,state="readonly",values=("eng","rus","rus+eng")).pack(fill="x",pady=(0,8))
         for label, fn in [
             ("Draw region with mouse", self._arm),
             ("Save reference for selected region", self._save_reference),
@@ -191,7 +193,7 @@ class VisualDetectorEditor:
            "detector":self.kind.get(),"threshold":float(self.threshold.get()),
            "x":round((ax-ox)/scale/w,6),"y":round((ay-oy)/scale/h,6),
            "w":round((bx-ax)/scale/w,6),"h":round((by-ay)/scale/h,6),
-           "expected_text":self.expected.get().strip(),"language":"eng"}
+           "expected_text":self.expected.get().strip(),"language":self.language.get()}
         self.store.add(r);self.selected=len(self.store.data["regions"])-1
         self.drag_rect=None;self._reload();self._draw();self.result.set("Created "+r["name"])
     def _reload(self):
@@ -203,21 +205,25 @@ class VisualDetectorEditor:
         if not sel:return
         self.selected=sel[0];r=self.store.data["regions"][self.selected]
         self.name.set(r["name"]);self.kind.set(r["detector"]);self.threshold.set(r.get("threshold",0.88))
-        self.expected.set(r.get("expected_text",""));self._draw()
+        self.expected.set(r.get("expected_text",""));self.language.set(r.get("language","eng"));self._draw()
     def _crop(self):
         if self.frame is None or self.selected is None:raise RuntimeError("Select a region and wait for a frame.")
         r=self.store.data["regions"][self.selected];h,w=self.frame.shape[:2]
         x1,y1=int(r["x"]*w),int(r["y"]*h)
         x2=max(x1+1,int((r["x"]+r["w"])*w));y2=max(y1+1,int((r["y"]+r["h"])*h))
         return self.frame[y1:y2,x1:x2].copy(),r
+    def _sync_selected(self, r):
+        r.update(name=self.name.get().strip() or r["name"], detector=self.kind.get(),
+                 threshold=float(self.threshold.get()), expected_text=self.expected.get().strip(),
+                 language=self.language.get())
     def _save_reference(self):
         try:
-            crop,r=self._crop();self.detector.capture_reference(crop,r);self.store.save()
+            crop,r=self._crop();self._sync_selected(r);self.detector.capture_reference(crop,r);self.store.save()
             self.result.set("Reference saved: "+r["name"])
         except Exception as exc:messagebox.showerror("Reference error",str(exc))
     def _test(self):
         try:
-            crop,r=self._crop();r["expected_text"]=self.expected.get().strip()
+            crop,r=self._crop();self._sync_selected(r)
             score=self.detector.score(crop,r)
             if isinstance(score,tuple):self.result.set(f"OCR text: {score[1]!r}; expected-text match: {score[0]:.0%}")
             else:
@@ -229,8 +235,7 @@ class VisualDetectorEditor:
         self.store.remove(self.selected);self.selected=None;self._reload();self._draw()
     def _save(self):
         if self.selected is not None:
-            r=self.store.data["regions"][self.selected];r.update(name=self.name.get().strip() or r["name"],
-                detector=self.kind.get(),threshold=float(self.threshold.get()),expected_text=self.expected.get().strip())
+            r=self.store.data["regions"][self.selected];self._sync_selected(r)
         self.store.save();self._reload();self._draw();self.result.set("Saved "+str(self.store.path))
     def close(self):
         self.stop_event.set();self.root.destroy()
