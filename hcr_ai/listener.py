@@ -17,7 +17,7 @@ from collections import deque
 _SPECIAL = {
     "right": "Key.right", "left": "Key.left", "up": "Key.up", "down": "Key.down",
     "space": "Key.space", "enter": "Key.enter", "shift": "Key.shift",
-    "esc": "Key.esc", "f5": "Key.f5", "f6": "Key.f6", "f8": "Key.f8",
+    "esc": "Key.esc", "f5": "Key.f5", "f6": "Key.f6", "f7": "Key.f7", "f8": "Key.f8",
     "f9": "Key.f9", "f10": "Key.f10",
 }
 
