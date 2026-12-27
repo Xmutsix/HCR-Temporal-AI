@@ -50,8 +50,6 @@ control:
   scrcpy_server: null
   keyboard_mode: sdk
   hotkeys:
-    record: f5
-    train: f6
     play: f9
     auto: f7
     reset: f8
