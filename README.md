@@ -186,3 +186,24 @@ sends the 4-byte codec id followed by the initial 12-byte SESSION packet with
 the actual video dimensions. The 12-byte SESSION packet is distinct from the
 12-byte media-frame header. The
 configured video bitrate is 10 Mbps by default.
+
+
+## Automatic sessions and evolutionary v3
+
+The `evolutionary-agent-v3` branch adds F7 automatic game-session orchestration.
+It uses OCR to recognize the garage, gameplay, crash/fuel terminal states and
+the results panel. Start and Repeat taps are state-gated; the crash overlay and
+revive prompt are never tapped. The agent waits one second after gameplay is
+confirmed. Episode distance, coins and terminal reason are written to
+`evolution/episodes.jsonl`.
+
+See [AUTO_MODE.md](AUTO_MODE.md) for Tesseract installation, coordinate
+calibration and safety instructions. Auto mode is disabled by default until
+OCR and tap positions are checked on the actual phone.
+
+The branch also adds `hcr_ai/evolution.py`, a reproducible elitist evolution
+strategy for a compact controller genome, plus unit tests for the session
+state machine and selection. This engine is not yet connected to the legacy
+Transformer's weights. The next stage is the full-frame CNN + GRU policy and
+its integration with the evolution loop. No on-device validation has been
+performed yet.
