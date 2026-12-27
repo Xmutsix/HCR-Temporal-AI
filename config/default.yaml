@@ -53,6 +53,7 @@ control:
     record: f5
     train: f6
     play: f9
+    auto: f7
     reset: f8
     stop: f10
   record: true
