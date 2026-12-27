@@ -12,15 +12,11 @@ config/vision_regions.json; reference image crops are stored in vision_templates
 
 - image: OpenCV normalized template matching. Save a reference crop after
   selecting the region. Recommended for stable Start and Repeat buttons.
-- embedding: image embedding similarity. Requires a local image-capable
-  Sentence Transformers model configured as automation.embedding_model.
-  Save a reference embedding after selecting the region. Cosine similarity is
-  a similarity score, not a calibrated probability. The intended model folder
-  is models/embeddinggemma-2; set automation.embedding_model to that local path.
-  The editor does not download model weights automatically. Check the installed
-  Transformers/Sentence Transformers compatibility before adding or upgrading
-  optional packages; the EmbeddingGemma 2 image workflow requires a recent
-  image-capable Sentence Transformers release.
+- embedding: real Google EmbeddingGemma 2 image embeddings. Install with
+  INSTALL_EMBEDDINGGEMMA.bat, then download with DOWNLOAD_EMBEDDINGGEMMA.bat.
+  The editor loads only text+vision (audio encoder disabled), locally from
+  models/embeddinggemma-2. Select a region and save its 768-dimensional reference.
+  Similarity is a score, not a calibrated probability.
 - ocr: Tesseract reads only the selected crop. Enter expected text to check
   whether it is present. The binary match is not a calibrated confidence.
 
