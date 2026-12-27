@@ -49,7 +49,7 @@ echo [3/3] Starting HCR-Temporal AI...
 echo.
 echo Control is from your PC keyboard. Default hotkeys:
 echo   F5  start/stop RECORDING  (your keys are sent to the phone + saved as demos)
-echo   F6  start/stop TRAINING   (behavioral cloning on the demos, on GPU)
+echo   F6  legacy demo training\necho   F7  automatic game sessions (requires OCR setup)
 echo   F9  start/stop AUTONOMOUS play
 echo   F8  reset the current run
 echo   F10 stop the process
