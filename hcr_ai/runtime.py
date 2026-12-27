@@ -309,6 +309,9 @@ class App:
 
         command = self.session_manager.observe(frame)
         self._latest_policy_state = KeyState()
+        if command.phase.value == "running" and command.reason == "race started; one-second warmup":
+            self.agent.reset()
+            self._auto_terminal_reason = "unknown"
         if command.reason in ("crashed", "out_of_fuel"):
             self._auto_terminal_reason = command.reason
 
