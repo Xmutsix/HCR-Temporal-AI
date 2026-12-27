@@ -66,6 +66,7 @@ automation:
   allow_untrained_agent: false   # Safety gate; leave false until v3 policy is ready
   languages: rus+eng
   tesseract_cmd: "C:\\Program Files\\Tesseract-OCR\\tesseract.exe"
+  embedding_model: null  # Optional local image-capable Sentence Transformers model path
   stable_frames: 2
   ocr_interval_sec: 0.5
   tap_cooldown_sec: 2.0
