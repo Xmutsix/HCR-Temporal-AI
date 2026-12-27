@@ -188,6 +188,10 @@ the actual video dimensions. The 12-byte SESSION packet is distinct from the
 configured video bitrate is 10 Mbps by default.
 
 
+## Visual Detector Editor
+
+Launch the separate desktop calibration window with `python main.py --vision-editor --no-dry-run`. It previews the connected phone, lets you draw normalized ROIs, save image/embedding references, and test OCR inside selected crops. See `VISUAL_DETECTOR_EDITOR.md`. The editor is read-only and never taps the phone.
+
 ## Automatic sessions and evolutionary v3
 
 The `evolutionary-agent-v3` branch adds F7 automatic game-session orchestration.
